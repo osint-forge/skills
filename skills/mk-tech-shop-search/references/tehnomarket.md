@@ -117,13 +117,20 @@ SMART price range and child categories (1 request each, max 40). Tokens: `brand=
 
 ## Price semantics
 
-- **Two prices are shown:** "Редовна Цена" (regular) and "SMART цена". SMART is nominally a
-  loyalty-card price, but **the anonymous online cart charges the SMART price**: verified 2026-10-03,
-  an item went into a fresh session cart at its SMART price. A second check by the verifier gave the
-  same result for an item whose cart POST carried the regular price: the cart showed the SMART
-  price. The cart takes its price from the server, not from the posted value. So `price_mkd` = SMART, and
-  `regular_price_mkd` = Редовна when it is higher. When the two are equal the detail page shows only
-  "Редовна Цена"; the client then returns it as `price_mkd`.
+- **Up to three prices are shown:** "Редовна Цена" (regular), "SMART цена" and, on many products
+  (59 of 60 bottom-freezer fridges, 13 of 30 laptops on 2026-12-06), a green **"ONLINE цена"**, always
+  7% below SMART. **The anonymous cart charges the ONLINE price**: on 2026-12-06 an item went into a
+  fresh session cart at its SMART price (24,994) with a "Попуст: -1,749" line, for a total of 23,244,
+  its ONLINE price. The site states no condition for it; checkout was not tried, so whether a payment
+  method removes it is unknown. So `price_mkd` = ONLINE when shown, else SMART;
+  listings add `smart_price_mkd`, and `detail` keeps all three in `extra.prices_shown`.
+- **SMART** is nominally a loyalty-card price, but the anonymous online cart charges at least the
+  SMART price: verified 2026-10-03, an item went into a fresh session cart at its SMART price. A
+  second check gave the same result for an item whose cart POST carried the regular price: the cart
+  showed the SMART price. The cart takes its price from the server, not from the posted value.
+  Without an ONLINE price, `price_mkd` = SMART; `regular_price_mkd` = Редовна when it is higher.
+  When the two are equal the detail page shows only "Редовна Цена"; the client then returns it as
+  `price_mkd`.
 - **The regular price is mostly an anchor:** about 70% of a large sample were "discounted", median
   about 20%, with -50% on a flagship TV and up to -95% on phone cases. The red "-NN%" badge
   (`discount_badge`) is just that gap; it matched the computed gap on every discounted item

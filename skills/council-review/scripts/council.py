@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import json
 import os
@@ -594,6 +595,8 @@ def remove_worktree(out: Path) -> Path:
     common = Path(git_text(checkout, "rev-parse", "--path-format=absolute", "--git-common-dir"))
     git(out, f"--git-dir={common}", "worktree", "remove", "--force", str(checkout))
     git(out, f"--git-dir={common}", "worktree", "prune")
+    with contextlib.suppress(OSError):  # git can leave the emptied folder behind on Windows
+        checkout.rmdir()
     return checkout
 
 

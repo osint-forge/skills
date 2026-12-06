@@ -13,7 +13,7 @@ shop shows one. Fees and card costs as of 2026-12-06:
 |---|---|---|---|
 | Setec | the club / web price every online buyer pays | "Редовна цена", shown on almost everything; not a deal signal by itself | delivery fee shown only at checkout |
 | Neptun | the price without the loyalty card | nothing; Neptun strikes nothing through | `member_price_mkd` = haPPy card price, often much lower; the card is a one-off 150 MKD online (299 in store) |
-| Tehnomarket | the "SMART" price, charged to anonymous online buyers | an anchor price on most products | delivery 199 MKD |
+| Tehnomarket | the "ONLINE" price where shown (7% below "SMART"), else "SMART": what the anonymous cart charges | an anchor price on most products | delivery 199 MKD; `smart_price_mkd` keeps the SMART price |
 | Anhoch | the selling price | rare, genuine markdowns | delivery 230 MKD up to 5,000, 179 MKD above; pickup free |
 | Neksio | "Цена со ДДВ" | rare, genuine temporary markdowns | |
 | DDStore | the final price | a named, genuine promotion | `price_mkd` null = "ask for price"; one page can bundle several supplier offers (`detail` lists them); delivery 224 MKD, free from 6,000 |

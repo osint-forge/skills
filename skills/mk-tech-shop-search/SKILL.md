@@ -262,6 +262,8 @@ shop's delivery fee, card cost or delivery time.
 - Neptun's haPPy card price (`member_price_mkd`) is often much lower than `price_mkd`;
   the card is a one-off 150 ден online (299 in store).
 - DDStore `price_mkd` null means "ask for price"; Ananas prices are per seller.
+- Tehnomarket pages show up to three prices; `price_mkd` is the one the cart charges
+  (the green "ONLINE цена", 7% below "SMART цена", where shown).
 - Delivery fees differ by shop; add them when comparing close offers.
 
 **Member prices.** When a shop offers a lower price for a cheap, easily
