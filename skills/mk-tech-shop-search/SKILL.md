@@ -1,6 +1,6 @@
 ---
 name: mk-tech-shop-search
-description: Search, compare and price-check products across North Macedonian online shops (Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace). Use this whenever the user wants to find, compare, price-check or deal-hunt anything to buy in Macedonia (electronics, PC parts, phones, TVs, appliances, home goods), asks where something is cheapest, in stock, available for pickup or deliverable in time, asks about warranty or whether a price is good, pastes a product link from one of these shops, or gives requirements and a budget in денари/MKD, even when no shop is named. If nothing says the user shops in North Macedonia (a .mk link, prices in ден/MKD, Macedonian text, a Macedonian town, or their saved instructions), ask where they shop before searching.
+description: Search, compare and price-check products across North Macedonian online shops (Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace). Use this whenever the user wants to find, shortlist, compare, price-check or deal-hunt anything to buy in Macedonia (electronics, PC parts, phones, TVs, appliances, home goods), asks where something is cheapest, in stock, available for pickup or deliverable in time, asks about warranty or whether a price is good, asks about one of these shops, pastes a product link from one of them, or gives requirements and a budget in денари/MKD, even when no shop is named. If nothing says the user shops in North Macedonia (a .mk link, prices in ден/MKD, Macedonian text, a Macedonian town, or their saved instructions), ask where they shop before searching.
 license: MIT
 compatibility: uv (or Python 3.13+ with requests and beautifulsoup4), and outbound HTTPS to the shops' sites and their search APIs. Does not work where code runs without network access.
 ---
@@ -253,12 +253,14 @@ before delivery fees and without any membership. `regular_price_mkd` is the
 struck-through figure, when a shop shows one. Shops differ widely in what
 that figure means.
 
-The traps that matter most are below. Read `references/pricing-and-stock.md`
-before quoting a shop's delivery fee, card cost or delivery time.
+The traps that matter most are below. Fees, card costs and delivery terms are
+dated and live in `references/pricing-and-stock.md`: read it before quoting a
+shop's delivery fee, card cost or delivery time.
 
 - A struck-through price is an anchor, not a deal signal, at Setec, Tehnomarket,
   Hivetec, Gjirafa50 and ZirafaMall; it is a genuine markdown at Anhoch, Neksio and DDStore.
-- Neptun's haPPy card price (`member_price_mkd`) is often much lower than `price_mkd`.
+- Neptun's haPPy card price (`member_price_mkd`) is often much lower than `price_mkd`;
+  the card is a one-off 150 ден online (299 in store).
 - DDStore `price_mkd` null means "ask for price"; Ananas prices are per seller.
 - Delivery fees differ by shop; add them when comparing close offers.
 
@@ -309,14 +311,16 @@ Rules of thumb:
 "In stock" means different things in different shops, and buyers often care
 more about *when* than *where*.
 
-The traps that matter most are below; the per-shop detail is in
-`references/pricing-and-stock.md`.
+The traps that matter most are below. Read `references/pricing-and-stock.md`
+before recommending an offer on its availability or delivery time.
 
 - Gjirafa50 / ZirafaMall `in_stock` means orderable, usually a 3–4+ week supplier
   order; only the "48h" badge (`--filter local-stock`) is local stock.
 - DDStore `null` means "ask for stock"; "По нарачка" is a multi-week supplier order.
 - Setec 1–3 units is an order request the shop confirms by phone; warehouse-only
   stock cannot be picked up. Anhoch's online flag can flip within minutes.
+- Setra `null` means backorder; Hivetec keeps out-of-stock items listed.
+- Neksio has no online checkout: orders go by inquiry form or phone.
 - Per-store stock comes from `detail` (Tehnomarket shows it in every listing).
 
 Match availability to the user's timeline. If they need it soon, the main
