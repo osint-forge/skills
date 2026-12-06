@@ -110,7 +110,7 @@ nonces or login.
   is 401, `wp/v2/product` `meta` holds only slider settings, and the Porto product page shows no countdown. On 2026-10-03
   the stale 27072 `sale_price` was the only product on `on_sale=true`, a scheduled sale that was not running (site clock
   is a fixed UTC+2).
-- **Delivery** (terms of sale, as of 2026-10-03): courier, **from 150 MKD** by size and weight; no free-delivery
+- **Delivery** (terms of sale, as of 2026-12-06): courier, **from 150 MKD** by size and weight; no free-delivery
   threshold is published, so `shipping_mkd` is unset. `extra.max_per_order` shows quantity limits (some CPUs: 1).
 
 ## Stock and delivery
@@ -120,7 +120,7 @@ nonces or login.
   `stock_note` is the raw text ("Нема на залиха" for out of stock), or "in stock (no quantity shown)".
 - There are **no quantities** (`low_stock_remaining` is always null) and no per-store split, so `per_location_stock` is null.
   Out-of-stock items stay listed. `--in-stock` uses the server's `stock_status=instock`, which excludes backorder.
-- `delivery_estimate` (in-stock items, store-wide; terms as of 2026-10-03): "maximum 4 working days from the order
+- `delivery_estimate` (in-stock items, store-wide; terms as of 2026-12-06): "maximum 4 working days from the order
   confirmation", from 150 MKD.
 
 ## Warranty

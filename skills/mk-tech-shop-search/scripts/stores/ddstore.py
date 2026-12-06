@@ -73,15 +73,15 @@ NOTES = ("price_mkd = VAT-inclusive final price of the default (winning) offer, 
          "site; regular_price_mkd = struck-through price during a promotion. in_stock: true = "
          "'Во ДДСтор магацин' (own warehouse) / '1-3 дена' (at distributor) and similar; null = "
          "'Прашај за залиха' (ask; about 30% of the catalogue) or conflicting signals; false = 'Нема "
-         "залиха' / 'По нарачка' (supplier order, not orderable online). Every order is confirmed "
+         "залиха' / 'По нарачка' or 'На барање' (supplier order, not orderable online). Every order is confirmed "
          "for stock and lead time before payment. Many products have several supplier offers "
          "('N понуди'); listings show only the winning one, `detail` lists all in extra.offers. "
          "Facets = the site's layered navigation (attribute option ids). The price filter/facet is "
          "NET of VAT (5% IT, 18% TV/appliances); use price_mkd=LO-HI for the real price. Search "
          "(GraphQL) ANDs words with fuzzy/transliterated matching over title+description and is "
          "broader than the site's search box; it does not index EAN/part numbers. ean = Part "
-         "Number when it is a valid GTIN. shipping_mkd: free from 3,000 MKD, else 150 (parcels "
-         "up to 5 kg). Cloudflare challenges non-browser user agents.")
+         "Number when it is a valid GTIN. shipping_mkd: free from 6,000 MKD, else 224 (parcels "
+         "up to 10 kg). Cloudflare challenges non-browser user agents.")
 CAPABILITIES = ["search", "categories", "list", "detail", "facets", "filter", "ean_in_listing",
                 "ean_in_detail", "warranty", "delivery_estimate"]
 
@@ -89,23 +89,24 @@ PAGE_SIZE = 300            # GraphQL page size (server accepts at least 600; 300
 PACE_SECONDS = 0.5         # delay between consecutive requests
 MAX_RETRIES = 4
 MAX_ALIASES = 10           # server limit: "Max Aliases in query should be 10"
-FREE_SHIPPING_FROM = 3000  # FAQ: free delivery for orders over 3,000 MKD (parcels <= 5 kg, zone 1)
-SHIPPING_FEE = 150
+FREE_SHIPPING_FROM = 6000  # FAQ: free delivery for orders from 6,000 MKD (parcels <= 10 kg, zone 1)
+SHIPPING_FEE = 224
 
 # availability labels (attributes if_in_stock / if_out_stock); compared lower-cased
 IN_STOCK_LABELS = {"1-3 дена", "3-5 дена", "мала залиха", "нови количини", "во ддстор магацин",
                    "последно парче"}
 ASK_LABEL = "прашај за залиха"
-OUT_LABELS = {"нема залиха", "наскоро", "еол продукт", "по нарачка", "продадено"}
+OUT_LABELS = {"нема залиха", "наскоро", "еол продукт", "по нарачка", "на барање", "продадено"}
 CANON_LABEL = {x.lower(): x for x in (
     "1-3 дена", "3-5 дена", "Мала залиха", "Нови количини", "Во ДДСтор магацин", "Последно парче",
-    "Прашај за залиха", "Нема залиха", "Наскоро", "ЕОЛ продукт", "По нарачка", "Продадено")}
+    "Прашај за залиха", "Нема залиха", "Наскоро", "ЕОЛ продукт", "По нарачка", "На барање", "Продадено")}
 DELIVERY = {
     "во ддстор магацин": "own warehouse (Skopje): ready the same working day if paid by 15:00, "
                          "then courier 1-5 working days",
     "1-3 дена": "at distributor: 1-3 working days, then courier 1-5 working days",
     "3-5 дена": "3-5 working days, then courier 1-5 working days",
     "по нарачка": "supplier order on request: typically 1-6 weeks, confirmed by the shop",
+    "на барање": "supplier order on request: typically 1-6 weeks, confirmed by the shop",
     "прашај за залиха": "unconfirmed: the shop confirms stock and lead time before payment",
 }
 # Magnetix offer-list stock words (product pages) -> label used by the rest of the site

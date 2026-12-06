@@ -60,11 +60,11 @@ Use it for PC parts, peripherals, monitors, consumables, networking, refurbished
   - Listings and `price_mkd` show the default "winning" offer (usually the cheapest available). That offer can be a different hidden product from the listed one, so the listed item's own offer can cost more than the price the page shows.
   - `detail` lists every offer in `extra.offers` (`id`, `sku`, `price_mkd`, `in_stock`, `stock_note`, `warranty`, `ean`, `winner`). It appends to `stock_note` when a pricier offer is in stock while the winner is not (the cheap winner "ask", a dearer offer "1-3 дена").
   - The offer list's own stock words are `Call` (= Прашај за залиха), `48 Hours` (= 1-3 дена), `Yes` (seen only on "Во ДДСтор магацин" offers) and `по нарачка`. GraphQL enrichment replaces them with the real labels; `--backend html` maps them.
-- **Delivery** (FAQ, as of 2026-10-03): free for orders over 3,000 MKD (parcels up to 5 kg, zone 1), otherwise 150 MKD. Heavier parcels and remote areas pay the courier tariff, quoted before payment. Cash on delivery adds 177 MKD + 1% and voids the free delivery. Pickup at the Skopje warehouse is free (Mon–Fri 09–16). `shipping_mkd` is 0 or 150 by that rule, so it is wrong for heavy goods: product weight is a placeholder 1 for every product.
+- **Delivery** (FAQ, as of 2026-12-06): free for orders from 6,000 MKD (parcels up to 10 kg, zone 1), otherwise 224 MKD with VAT. Until at least 2026-10-03 the rule was free over 3,000 MKD (up to 5 kg), otherwise 150. The courier delivers in 1–5 working days after hand-over, up to 10 in rural areas. Heavier parcels and remote areas pay the courier tariff, quoted before payment. Cash on delivery adds 177 MKD + 1% and voids the free delivery. Pickup at the Skopje warehouse is free (Mon–Fri 09–16). `shipping_mkd` is 0 or 224 by that rule, so it is wrong for heavy goods: product weight is a placeholder 1 for every product.
 
 ## Stock
 
-Every product carries exactly one label from `if_in_stock` / `if_out_stock`. Meanings are from the FAQ as of 2026-10-03:
+Every product carries exactly one label from `if_in_stock` / `if_out_stock`. Meanings are from the FAQ as of 2026-12-06:
 
 | label | `in_stock` | meaning (FAQ) |
 |---|---|---|
@@ -72,7 +72,7 @@ Every product carries exactly one label from `if_in_stock` / `if_out_stock`. Mea
 | Во ДДСтор магацин | true | in their own warehouse; ready the same day if paid by 15:00 |
 | Последно парче / Мала залиха / 3-5 дена / Нови количини | true | rare |
 | **Прашај за залиха** | **null** | no confirmed distributor stock; they call back with quantity and lead time (about 30% of the catalogue) |
-| По нарачка | false | not orderable online; supplier order, 1–6 weeks, ask; usually no price |
+| По нарачка / На барање | false | not orderable online; supplier order, 1–6 weeks, ask; usually no price. The FAQ now names this "На барање"; neither label appeared in a 4,870-product sample on 2026-12-06 |
 | Нема залиха | false | |
 | Продадено | mostly null, some false | conflicting: Magento still says salable |
 

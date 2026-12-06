@@ -118,7 +118,7 @@ with no HTML parsing, cookies or login.
 - **Sale window: not exposed**, so `price_valid_until` is never set. The Store API has no `date_on_sale_*` keys
   (`extensions` empty), `wc/v3` is 401, `wp/v2/product` `meta` is empty, and product and promo-category pages
   render no Woodmart countdown (checked 2026-10-03; site clock is a fixed UTC+1).
-- **Delivery** is free over 4,500 ден (header banner as of 2026-10-03, not in the API). The fee below that is not
+- **Delivery** is free over 4,500 ден (header banner as of 2026-12-06, not in the API). The fee below that is not
   published, so `shipping_mkd` is unset.
 
 ## Stock and delivery
@@ -131,7 +131,7 @@ with no HTML parsing, cookies or login.
   Out-of-stock items say "Нема на залиха", and listing cards say "Производот е достапен" or "Производот не е достапен".
   The reliable signals are the `instock`/`outofstock` class on `div#product-<id>` and the JSON-LD `availability`. The
   related-products carousel on the same page carries other products' stock labels.
-- `delivery_estimate` (in-stock items only) is the **store-wide** policy (as of 2026-10-03): 72 h after order
+- `delivery_estimate` (in-stock items only) is the **store-wide** policy (as of 2026-12-06): 72 h after order
   confirmation, in working days.
   Orders after 16:00 are confirmed the next working day. Delivery is by the shop's own courier, Тотал Пост or
   Еко Логистик, with a phone call first. There are no per-product or supplier lead times.

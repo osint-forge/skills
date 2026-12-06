@@ -117,7 +117,7 @@ when the brand is not needed.
 - `extra.installments` (`{months, per_month_mkd}`, the "24 рати x N" badge) and `extra.campaigns` (name and window,
   e.g. "Rati - Laptopi (<start> .. <end>)", "Понуда 24/0 ...") are badge campaigns (FleetCart flash-sale records with
   no price) with their own windows. They do not change the cash price.
-- Delivery (from the FAQ and the terms, as of 2026-10-03): **230 MKD per order up to 5,000 MKD, 179 MKD above**,
+- Delivery (from the FAQ and the terms, as of 2026-12-06): **230 MKD per order up to 5,000 MKD, 179 MKD above**,
   and pickup in any Anhoch store is **free**. `shipping_mkd` is that fee for a one-item order. Skopje deliveries
   usually arrive the same day (about 5 h if ordered by 11:00); other towns take about 24 h. Ordering requires an
   account; browsing does not.

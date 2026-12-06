@@ -14,7 +14,7 @@ Client: `scripts/stores/gjirafa.py --site gjirafa50|zirafamall` (`store` = site 
   conditioners, boilers, vacuums), Козметика, Облека, fashion, Спорт, Деца, books/office, tools, auto,
   health, food.
 - Good for choice and the long tail; **not** for "this week": almost everything orderable is a
-  supplier order arriving in ~3-4 weeks (as of 2026-10-03). A ZirafaMall listing with a Gjirafa50
+  supplier order arriving in ~3-4 weeks (as of 2026-12-06). A ZirafaMall listing with a Gjirafa50
   `sku` is one offer (`mkshop.py` marks it `mirror_of`).
 
 ## Access
@@ -110,7 +110,7 @@ is the rendered card grid (there is no product JSON API):
   "Специјална понуда" (`/Catalog/GetSpecialOfferProducts`) and campaign pages carry no countdown or
   end date, and the product page's schema.org `priceValidUntil` is boilerplate (always the fetch
   date + 1 year on both sites, checked 2026-10-03).
-- Delivery is free "for a limited time" (Gjirafa50 FAQ, as of 2026-10-03); cash on delivery up to
+- Delivery is free "for a limited time" (Gjirafa50 FAQ, as of 2026-12-06); cash on delivery up to
   30,800 MKD.
 
 ## Stock and delivery
@@ -198,4 +198,4 @@ warranty.
 | `facets <id>` exit 2 | Id not learned yet (deeper than the menu): pass the slug or URL once. |
 | `list` exit 2 "the filters match nothing" | Genuine zero (e.g. a brand the manufacturer list offers but the category lacks). |
 | Search returns junk / WARNING word dropped | Fuzzy tail; use model code or EAN, or `list` the category. |
-| Exit 3 `BLOCKED:` | A Cloudflare challenge appeared (none seen as of 2026-10-03): retry later, slower. |
+| Exit 3 `BLOCKED:` | A Cloudflare challenge appeared (none seen as of 2026-12-06): retry later, slower. |

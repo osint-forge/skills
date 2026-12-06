@@ -316,7 +316,7 @@ before recommending an offer on its availability or delivery time.
 
 - Gjirafa50 / ZirafaMall `in_stock` means orderable, usually a 3–4+ week supplier
   order; only the "48h" badge (`--filter local-stock`) is local stock.
-- DDStore `null` means "ask for stock"; "По нарачка" is a multi-week supplier order.
+- DDStore `null` means "ask for stock"; "По нарачка" or "На барање" is a multi-week supplier order.
 - Setec 1–3 units is an order request the shop confirms by phone; warehouse-only
   stock cannot be picked up. Anhoch's online flag can flip within minutes.
 - Setra `null` means backorder; Hivetec keeps out-of-stock items listed.

@@ -114,7 +114,7 @@ Ananas listings `mirror_of: neksio`). Count those offers once.
 - `in_stock` = `quantity > 0`. `stock_note` is "има на залиха (qty N)", "нема на залиха (qty 0)" or
   "наскоро / coming soon" (none on 2026-10-03). `quantity` is an **exact unit count** and a single
   web figure: `per_location_stock` is always null. The `--in-stock` server filter returned the same set as `qty > 0` in every check.
-- Delivery policy (as of 2026-10-03): **up to 72 h (working days) after order confirmation**. Orders after 16:00 are confirmed the next
+- Delivery policy (as of 2026-12-06): **up to 72 h (working days) after order confirmation**. Orders after 16:00 are confirmed the next
   working day, and the shop phones before delivering (its own service or Ин Пошта Радески). `detail` sets
   `delivery_estimate` to this for in-stock items. No supplier lead times are shown for out-of-stock items.
 
@@ -123,7 +123,7 @@ Ananas listings `mirror_of: neksio`). Count those offers once.
 `detail.warranty` is the page text ("1080 дена"), and `extra.warranty_days` is the integer. Values seen on 2026-10-03 are 0, 180, 360, 600, 690, 720,
 1050 and 1080 (36 months is common on monitors, 24 on Logitech mice and the Samsung 990 PRO). **0 means not entered** (seen on accessories such as
 monitor arms, and every item in ПОТРОШЕН МАТЕРИЈАЛ), so `warranty` is null and the raw "0 дена" is kept in `extra.warranty_raw`.
-Unused goods can be exchanged within 15 days (policy as of 2026-10-03).
+Unused goods can be exchanged within 15 days (policy as of 2026-12-06).
 
 ## Data-quality traps
 
@@ -160,4 +160,4 @@ Unused goods can be exchanged within 15 days (policy as of 2026-10-03).
 | `detail` note "page data only (no qty)" | The listing call could not find the card. Price and stock come from the HTML. |
 | Exit 1 "expected JSON ... 500" | The endpoint body changed (a missing key gives 500). Compare with `/js/shop.js`. |
 | Slow runs | Normal: a few seconds per 100-row page. Do not raise the page size or parallelise. Use `--limit` or a subcategory. |
-| Exit 3 `BLOCKED` | Not seen as of 2026-10-03. Check the logged status, title and cf-ray, then retry a single request later. |
+| Exit 3 `BLOCKED` | Not seen as of 2026-12-06. Check the logged status, title and cf-ray, then retry a single request later. |
