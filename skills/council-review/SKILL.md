@@ -1,6 +1,6 @@
 ---
 name: council-review
-description: Run a read-only council review of a pull request or local change through several independent agent CLIs (Claude Code, Codex, Antigravity, OpenCode), then verify and reconcile their findings, disagreements and scores. Use when the user says council, council review, multi-model review, second opinions, or asks several models to review a PR or diff.
+description: Run a read-only council review of a pull request or local change through several independent agent CLIs (Claude Code, Codex, Antigravity, OpenCode), then verify and reconcile their findings, disagreements and scores. Use when the user says council, council review, multi-model review, second opinions, or asks several models to review a PR or diff. Not for an ordinary single-reviewer code review.
 license: MIT
 compatibility: Python 3.13+ and git; gh for pull requests (GitHub API); at least one authenticated member CLI (claude, codex, agy, opencode). Sends the change to each member's model provider.
 ---
@@ -56,30 +56,27 @@ uv run <skill>/scripts/council.py run --out <out> --exclude-provider <yours>
 ```
 
 Members run in parallel with each CLI's read-only settings and a stdin or file prompt.
-`run --dry-run` checks every member's CLI and prints its command without running it.
-A round can take up to `--timeout` seconds (default 900) per member and prints nothing
-until the first member finishes. If your harness limits foreground commands, run it in
-the background with its output sent to a log, for example
-`uv run <skill>/scripts/council.py run --out "<out>" ... > "<out>/run.log" 2>&1`, then
-wait until `<out>/round-N/results.json` exists, which is written last, or until the
-process exits. Quote `<out>` in shell commands; on Windows it contains backslashes.
-Each line `done <member> ...` is printed as a member finishes: read that answer
-(`<out>/round-N/<key>.md`) and verify it while the others run. Members read the
-throwaway worktree, so you may start fixes in the user's checkout meanwhile; after
-`prepare --in-place`, do not edit anything until the round ends. `run` refuses to start
-when the reviewed checkout changed since `prepare`; run `prepare` again.
 
-Exit codes: 0 at least one usable review, 2 none, 3 a member changed the reviewed
-checkout (listed in `worktree_changed`; it is a throwaway worktree unless you used
-`--in-place`, so your work is safe, but treat that member's review with suspicion).
+- **Check first.** `run --dry-run` resolves every member's CLI and prints its command
+  without running it.
+- **Run it in the background when your harness limits foreground commands.** A round
+  can take up to `--timeout` seconds (default 900) per member and prints nothing until
+  the first member finishes. Send its output to a log, for example
+  `uv run <skill>/scripts/council.py run --out "<out>" ... > "<out>/run.log" 2>&1`, and
+  wait until `<out>/round-N/results.json` exists (it is written last) or the process
+  exits. Quote `<out>` in shell commands; on Windows it contains backslashes.
+- **Verify as members finish.** Each `done <member> ...` line means its answer is in
+  `<out>/round-N/<key>.md`; read and verify it while the others run.
+- **Don't change what is being reviewed.** Members read the throwaway worktree, so you
+  may start fixes in the user's checkout meanwhile; after `prepare --in-place`, edit
+  nothing until the round ends. `run` refuses to start when the reviewed checkout
+  changed since `prepare`; run `prepare` again.
+- **Re-run one member** with `--round N --members <key>`; the others' results stay.
 
-`round-N/results.json` has, per member: `status` (`ok`, `unparsed`, `error`,
-`timeout`, `missing`), `verdict`, `score`, and parsed `findings` (severity, file, line,
-claim, fix), plus `elapsed_s`. A finding with a label outside blocker, should, nit,
-critical, major and minor has severity `unknown` and its raw `label`; judge it yourself. `<out>/scores.md` is the score table across rounds, one
-row per member, model and effort. Use it as-is: a member without a parsed score is
-`no score`. Never invent or adjust a score. `--round N --members <key>` re-runs one
-member in an existing round and keeps the others' results.
+Read `round-N/results.json` for each member's status, verdict, score and parsed
+findings, and `<out>/scores.md` for the score table across rounds. Use the scores
+as-is: a member without a parsed score is `no score`. Never invent or adjust a score.
+Exit codes, result fields and severity labels: `references/results.md`.
 
 ## 3. Verify and reconcile
 
@@ -125,4 +122,5 @@ that a CLI may load project config or plugins from that checkout (see
 `references/cli-models.md`); exclude such members or review it in a sandboxed machine.
 
 Member commands, read-only modes, install and auth notes: `references/cli-models.md`.
+Exit codes and the `results.json` fields: `references/results.md`.
 Add or change members in `references/members.toml` or pass `--config <file>`.
