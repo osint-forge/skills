@@ -123,7 +123,7 @@ SMART price range and child categories (1 request each, max 40). Tokens: `brand=
   fresh session cart at its SMART price (24,994) with a "Попуст: -1,749" line, for a total of 23,244,
   its ONLINE price. The site states no condition for it; checkout was not tried, so whether a payment
   method removes it is unknown. So `price_mkd` = ONLINE when shown, else SMART;
-  listings add `smart_price_mkd`, and `detail` keeps all three in `extra.prices_shown`.
+  listing and `detail` records add `smart_price_mkd`, and `detail` keeps all three in `extra.prices_shown`.
 - **SMART** is nominally a loyalty-card price, but the anonymous online cart charges at least the
   SMART price: verified 2026-10-03, an item went into a fresh session cart at its SMART price. A
   second check gave the same result for an item whose cart POST carried the regular price: the cart
