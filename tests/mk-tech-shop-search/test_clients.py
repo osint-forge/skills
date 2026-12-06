@@ -26,6 +26,7 @@ if STORES not in sys.path:
 
 import ananas as ana  # noqa: E402
 import anhoch as anh  # noqa: E402
+import ddstore as dds  # noqa: E402
 import neksio as nks  # noqa: E402
 import neptun as nep  # noqa: E402
 import setec as sec  # noqa: E402
@@ -323,6 +324,13 @@ for client in sorted(os.listdir(STORES)):
     except ValueError as error:
         bad.append((client, result.returncode, str(error)[:80]))
 check("every client writes UTF-8 when stdout uses a legacy code page", not bad, bad)
+
+# ---- DDStore: delivery fee rule (FAQ, 2026-12-06) and the supplier-order labels
+fees = (dds._shipping(5999), dds._shipping(6000), dds._shipping(None))
+check("ddstore: delivery is free from 6,000 MKD and 224 below", fees == (224, 0, None), fees)
+labels = (dds._stock("", "На барање", None), dds._stock("", "по нарачка", None))
+check("ddstore: 'На барање' and 'По нарачка' read as not in stock",
+      labels == ((False, "На барање"), (False, "По нарачка")), labels)
 
 print(f"\n{fails} failure(s)")
 raise SystemExit(1 if fails else 0)

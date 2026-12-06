@@ -123,9 +123,10 @@ All public, no cookies or tokens. The client needs ~2–4 requests per `list`/`f
   checkout and are never applied to `price_mkd`.
 - **Delivery is per listing** for guests/non-Ananas+ buyers (fees as of 2026-12-06): `shipping_mkd` 0, 190,
   250/500/700 (bulky, TVs by size), up to 1,200–6,000 for furniture or 98" TVs; null for a few sellers
-  (SuperMart). The mix depends on the category: most listings overall ship free and nearly all the rest
-  cost 190, but in TVs, phones, appliances, kitchenware and toys 190 is the most common fee and many cost
-  250–700. `extra.shipping_mkd_ananas_plus` is the member fee. The page renders the fee client-side; the
+  (SuperMart). The mix depends on the category. In full walks on 2026-12-06, TVs (317 listings) most often
+  cost 250, about a third 500–1,200, a sixth shipped free and none cost 190; LEGO (867) mostly shipped free
+  and the rest cost 190. Phone and small-kitchen searches were mostly 190, the rest free.
+  `extra.shipping_mkd_ananas_plus` is the member fee. The page renders the fee client-side; the
   flight `shippingCost.price` matches `shipping_mkd`.
 - Verified 2026-10-03 against 11 live product pages (visible `text-2xl` price, `line-through` prices,
   JSON-LD price/availability, `<h1>`, flight `ean`), all matching, from a large display to a plush toy,
