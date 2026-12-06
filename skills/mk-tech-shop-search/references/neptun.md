@@ -95,7 +95,7 @@ up to 40 count requests.
 
 ## Price semantics
 
-Card and delivery figures are as of 2026-10-03.
+Card and delivery fees are as of 2026-12-06 (`/happy`, `/delivery.nspx`); the 7-working-day promise is from the 2026-10-03 cart test.
 
 - **What the page shows.** "Редовна цена" (RegularPrice) and, when lower, a highlighted **"haPPy цена"**
   (DiscountPrice, `DiscountPriceType` 3/4).
@@ -131,8 +131,8 @@ Card and delivery figures are as of 2026-10-03.
 - **`regular_price_mkd`** is null, because nothing is struck through. Prices are whole MKD with VAT included.
 - **Delivery.** "Стандард Плус" is 300 MKD within 7 working days for every online order; the checkout
   string reads "Стандардна испорака во рок од седум работни дена (300 ден.)". Adult-department items cost
-  160 MKD. The 99 MKD "Стандард" tier is only for purchases made in a store. Comfort (699) and Premium
-  (1,599) exist only in Skopje, Struga, Ohrid and Tetovo, and store pickup is offered. Checkout also has a
+  160 MKD. The 199 MKD "Стандард" tier (large appliances and TVs) is only for purchases made in a store. Comfort (799) and Premium
+  (1,999) exist only in Skopje, Struga, Ohrid and Tetovo, and store pickup is offered. Checkout also has a
   "free delivery" label and `appconfig.freeShippingLimit` is 3,000, but the conditions are unverified;
   confirm in checkout. Instalments ("48 x N", computed on the haPPy price) need the haPPy card.
 

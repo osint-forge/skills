@@ -121,7 +121,7 @@ All public, no cookies or tokens. The client needs ~2–4 requests per `list`/`f
   sale window (e.g. `SALE -32% ..., valid <from>..<to>`). Reference prices are seller-set.
 - **Promo codes** (`extra.promo_note`, e.g. a code for an extra discount on "ā брзо" items) need a logged-in
   checkout and are never applied to `price_mkd`.
-- **Delivery is per listing** for guests/non-Ananas+ buyers (fees as of 2026-10-03): `shipping_mkd` 0, 190,
+- **Delivery is per listing** for guests/non-Ananas+ buyers (fees as of 2026-12-06): `shipping_mkd` 0, 190,
   250/500/700 (bulky, TVs by size), up to 1,200–6,000 for furniture or 98" TVs; null for a few sellers
   (SuperMart). The mix depends on the category: most listings overall ship free and nearly all the rest
   cost 190, but in TVs, phones, appliances, kitchenware and toys 190 is the most common fee and many cost

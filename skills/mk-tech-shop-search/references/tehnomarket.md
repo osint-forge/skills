@@ -134,7 +134,7 @@ SMART price range and child categories (1 request each, max 40). Tokens: `brand=
   `price_valid_until`. Listings, product pages and the frontend JS show no end date or countdown for the SMART
   price. The only dated data is the listing answer's `actions` list (`start_date`/`end_date` plus model codes),
   and those are overlay stickers such as "2+3 years warranty" or gift bundles, not price windows.
-- **Delivery** (`/shipping-policy`, as of 2026-10-03): basic home delivery is 199 MKD within 2–7
+- **Delivery** (`/shipping-policy`, as of 2026-12-06): basic home delivery is 199 MKD within 2–7
   working days, to the building entrance. Carry-in, upper floors without a lift and similar options
   cost extra and are paid in a store. Pickup in a store is possible. Detail records carry
   `shipping_mkd: 199`. No free-delivery threshold was found.
