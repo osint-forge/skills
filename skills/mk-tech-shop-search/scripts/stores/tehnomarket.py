@@ -84,8 +84,11 @@ SELLS = ("Consumer-electronics and appliance chain (stores nationwide, several t
          "purifiers, fans); small appliances (kitchen appliances, coffee machines, cookware, irons, "
          "vacuums incl. robot and stick); personal care; sport and garden (garden furniture and "
          "tools, bikes, e-scooters, toys, fitness, lighting and tools) and an OUTLET category.")
-NOTES = ("price_mkd = the 'SMART цена', which the online cart charges every buyer (no card "
-         "needed; verified in the cart); regular_price_mkd = the higher 'Редовна Цена' shown "
+PRICE_NOTE_SMART = "SMART цена = the price the online cart charges (no card needed)"
+PRICE_NOTE_ONLINE = ("ONLINE цена = the SMART price less the online discount the anonymous cart "
+                     "applies (no card needed); the SMART price is in prices_shown")
+NOTES = ("price_mkd = the 'ONLINE цена' where shown, else the 'SMART цена': what the online cart "
+         "charges every buyer (no card needed; verified in the cart); regular_price_mkd = the higher 'Редовна Цена' shown "
          "above it. No EAN anywhere; Шифра (sku) equals the product id. Listings carry "
          "per-store availability (yes/no for every location, no quantities). "
          "in_stock false = not orderable online. Search is AND over substrings of title AND "
@@ -599,7 +602,7 @@ class Tehnomarket:
         return pairs
 
     def _prices(self, pairs):
-        regular, smart, other = None, None, {}
+        regular, smart, online, other = None, None, None, {}
         for label, value in pairs:
             low = label.lower()
             if value is None:
@@ -608,20 +611,26 @@ class Tehnomarket:
                 regular = value
             elif "smart" in low or "смарт" in low:
                 smart = value
+            elif "online" in low or "онлајн" in low:
+                online = value
             else:
                 other[label or "?"] = value
                 if label not in self._unknown_labels:
                     self._unknown_labels.add(label)
                     warn(f"unknown price label {label!r} ({value}); layout change? using the lowest "
                          "non-regular price")
-        if smart is not None:
+        # The anonymous cart applies the ONLINE price as a discount on the SMART price (2026-12-06).
+        if online is not None:
+            price = online
+        elif smart is not None:
             price = smart
         elif other:
             price = min(other.values())
         else:
             price = regular
         reg = regular if (regular is not None and price is not None and regular > price) else None
-        return price, reg, {"regular": regular, "smart": smart, **({"other": other} if other else {})}
+        return price, reg, {"regular": regular, "smart": smart, "online": online,
+                            **({"other": other} if other else {})}
 
     @staticmethod
     def _stock(container):
@@ -676,6 +685,8 @@ class Tehnomarket:
                "per_location_stock": locs}
         if badge:
             rec["discount_badge"] = badge
+        if raw.get("online") is not None and raw.get("smart") is not None:
+            rec["smart_price_mkd"] = raw["smart"]
         return rec
 
     @staticmethod
@@ -780,8 +791,8 @@ class Tehnomarket:
                    "category_id": cat_id, "prices_shown": raw, "instalments": instal,
                    "discount_badge": badge, "attributes": attrs or None,
                    "image": img.get("src") if img else None,
-                   "price_note": ("SMART цена = the price the online cart charges (no card needed)"
-                                  if raw.get("smart") is not None else None)}.items() if v}}
+                   "price_note": PRICE_NOTE_ONLINE if raw.get("online") is not None else
+                                 PRICE_NOTE_SMART if raw.get("smart") is not None else None}.items() if v}}
         if ref is not None:
             rec["input"] = ref
         return rec

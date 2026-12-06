@@ -30,6 +30,7 @@ import ddstore as dds  # noqa: E402
 import neksio as nks  # noqa: E402
 import neptun as nep  # noqa: E402
 import setec as sec  # noqa: E402
+import tehnomarket as tmk  # noqa: E402
 
 fails = 0
 
@@ -331,6 +332,19 @@ check("ddstore: delivery is free from 6,000 MKD and 224 below", fees == (224, 0,
 labels = (dds._stock("", "На барање", None), dds._stock("", "по нарачка", None))
 check("ddstore: 'На барање' and 'По нарачка' read as not in stock",
       labels == ((False, "На барање"), (False, "По нарачка")), labels)
+
+# ---- Tehnomarket: the ONLINE price (what the anonymous cart charges) wins over SMART, and SMART
+# over the regular price; the SMART price stays visible
+tm = tmk.Tehnomarket.__new__(tmk.Tehnomarket)
+tm._unknown_labels = set()
+three = tm._prices([("Редовна Цена", 41999), ("SMART цена", 24994), ("ONLINE цена", 23244)])
+check("tehnomarket: ONLINE price is price_mkd, the regular price is struck through",
+      three == (23244, 41999, {"regular": 41999, "smart": 24994, "online": 23244}), three)
+two = tm._prices([("Редовна Цена", 22999), ("SMART цена", 19999)])
+check("tehnomarket: without an ONLINE price, SMART is price_mkd",
+      two[:2] == (19999, 22999) and two[2]["online"] is None, two)
+check("tehnomarket: ONLINE is a known label (no layout-change warning)", not tm._unknown_labels,
+      tm._unknown_labels)
 
 print(f"\n{fails} failure(s)")
 raise SystemExit(1 if fails else 0)
