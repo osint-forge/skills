@@ -1,6 +1,6 @@
 ---
 name: mk-tech-shop-search
-description: Search, compare and price-check products across North Macedonian online shops (Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace). Use this whenever the user wants to find, shortlist, compare, price-check or deal-hunt anything to buy in Macedonia, such as TVs, phones, laptops, PC parts, monitors, peripherals, appliances, kitchen and home electronics, gaming, anything. That includes "where is X cheapest", "who has X in stock", "which store can I pick it up from", "how long is the warranty", "is this a good price", "can I get it this week", a question about just one of these shops, a pasted product link from any of them, or a product category with requirements and a budget in денари/MKD, even when no shop is named. If nothing says the user shops in North Macedonia (a .mk link, prices in ден/MKD, Macedonian text, a Macedonian town, or their saved instructions), ask where they shop before searching.
+description: Search, compare and price-check products across North Macedonian online shops (Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace). Use this whenever the user wants to find, compare, price-check or deal-hunt anything to buy in Macedonia (electronics, PC parts, phones, TVs, appliances, home goods), asks where something is cheapest, in stock, available for pickup or deliverable in time, asks about warranty or whether a price is good, pastes a product link from one of these shops, or gives requirements and a budget in денари/MKD, even when no shop is named. If nothing says the user shops in North Macedonia (a .mk link, prices in ден/MKD, Macedonian text, a Macedonian town, or their saved instructions), ask where they shop before searching.
 license: MIT
 compatibility: uv (or Python 3.13+ with requests and beautifulsoup4), and outbound HTTPS to the shops' sites and their search APIs. Does not work where code runs without network access.
 ---
@@ -251,20 +251,16 @@ dropped before reporting.
 `price_mkd` is what an ordinary online buyer pays today, VAT included,
 before delivery fees and without any membership. `regular_price_mkd` is the
 struck-through figure, when a shop shows one. Shops differ widely in what
-that figure means (fees and card costs as of 2026-10-03):
+that figure means.
 
-| shop | `price_mkd` is | a struck-through price means | also watch |
-|---|---|---|---|
-| Setec | the club / web price every online buyer pays | "Редовна цена", shown on almost everything; not a deal signal by itself | delivery fee shown only at checkout |
-| Neptun | the price without the loyalty card | nothing; Neptun strikes nothing through | `member_price_mkd` = haPPy card price, often much lower; the card is a one-off 150 MKD online (299 in store) |
-| Tehnomarket | the "SMART" price, charged to anonymous online buyers | an anchor price on most products | delivery 199 MKD |
-| Anhoch | the selling price | rare, genuine markdowns | delivery 230 MKD up to 5,000, 179 MKD above; pickup free |
-| Neksio | "Цена со ДДВ" | rare, genuine temporary markdowns | |
-| DDStore | the final price | a named, genuine promotion | `price_mkd` null = "ask for price"; one page can bundle several supplier offers (`detail` lists them); delivery 150 MKD, free over 3,000 |
-| Hivetec | the current price | a permanent list price on nearly all products | free delivery over 4,500 MKD |
-| Gjirafa50 / ZirafaMall | the displayed price | shown on most products; not a deal signal | prices can move during the day |
-| Setra | the current price | (unused) | delivery from 150 MKD |
-| Ananas | the price the listing's seller charges | a seller-set reference | `shipping_mkd` per listing for non-member buyers |
+The traps that matter most are below. Read `references/pricing-and-stock.md`
+before quoting a shop's delivery fee, card cost or delivery time.
+
+- A struck-through price is an anchor, not a deal signal, at Setec, Tehnomarket,
+  Hivetec, Gjirafa50 and ZirafaMall; it is a genuine markdown at Anhoch, Neksio and DDStore.
+- Neptun's haPPy card price (`member_price_mkd`) is often much lower than `price_mkd`.
+- DDStore `price_mkd` null means "ask for price"; Ananas prices are per seller.
+- Delivery fees differ by shop; add them when comparing close offers.
 
 **Member prices.** When a shop offers a lower price for a cheap, easily
 obtained loyalty card or membership, treat that as the shop's effective
@@ -311,20 +307,17 @@ Rules of thumb:
 ## Reading stock and delivery
 
 "In stock" means different things in different shops, and buyers often care
-more about *when* than *where* (shop terms and thresholds as of 2026-10-03):
+more about *when* than *where*.
 
-| shop | `in_stock` true means | how much / where | when |
-|---|---|---|---|
-| Setec | units > 0 somewhere (1–3 units = an order request Setec confirms by phone) | exact units; per-store units in `detail`, often just 1 | warehouse-only stock = order online, no pickup |
-| Neptun | listings only contain orderable items; in `detail`, orderable online or held by a store | per-store yes/no in `detail` | up to 7 working days (300 MKD) or store pickup |
-| Tehnomarket | orderable online | per-store yes/no for every location, in every listing | 2–7 working days, or store pickup |
-| Anhoch | the online flag, which can flip within minutes | quantity capped at 10; per-store yes/no in `detail`; "Главен магацин" = warehouse, not a store | pickup in any store free |
-| Neksio | quantity > 0 | exact quantity, one web figure | up to 72 h (working days) after confirmation; no online checkout, orders go by inquiry form or phone |
-| DDStore | "1-3 дена" (at the distributor), "Во ДДСтор магацин" (own warehouse, same day) and a few low-stock labels. `null` = "Прашај за залиха" (unconfirmed). `false` includes "По нарачка" (multi-week supplier order) | no quantities | "1-3 дена" ≈ 2–8 working days door to door (distributor, then courier); every order is confirmed before payment |
-| Hivetec | the in-stock flag; out-of-stock items stay listed | no quantities | 72 h after confirmation |
-| Gjirafa50 / ZirafaMall | **orderable, not local stock** | local stock only with the "48h" badge (`--filter local-stock`) | supplier orders typically take 3–4+ weeks; `detail` gives the quote |
-| Setra | the in-stock flag; `null` = backorder | no quantities | up to 4 working days |
-| Ananas | seller-reported units > 0 (200 is a placeholder default on the own shop) | no per-store data | typically 3–6 days |
+The traps that matter most are below; the per-shop detail is in
+`references/pricing-and-stock.md`.
+
+- Gjirafa50 / ZirafaMall `in_stock` means orderable, usually a 3–4+ week supplier
+  order; only the "48h" badge (`--filter local-stock`) is local stock.
+- DDStore `null` means "ask for stock"; "По нарачка" is a multi-week supplier order.
+- Setec 1–3 units is an order request the shop confirms by phone; warehouse-only
+  stock cannot be picked up. Anhoch's online flag can flip within minutes.
+- Per-store stock comes from `detail` (Tehnomarket shows it in every listing).
 
 Match availability to the user's timeline. If they need it soon, the main
 picks should be offers they can actually get in time, with the delivery or
@@ -446,23 +439,9 @@ easier to scan rendered than as markdown.
 
 ### The HTML report
 
-Start from `assets/report_template.html`: one accent colour, a system font
-stack, light and dark via `prefers-color-scheme`.
-
-- **Structure:** follow the order above. `.pick` cards for the
-  recommendations, each opening with the product, offer and price; the
-  "best if…" condition follows in the card's subdued `.when` line. Then a
-  comparison table with a notes column, the caveats, and finally the
-  remaining qualifying options. Drop or adapt any part that doesn't serve
-  the query.
-- **Columns:** adapt them to the product type, showing the specs that drive
-  the decision.
-- **Patterns:** keep the visual language. Tables compare products down
-  columns; the `kv` list holds facts about one thing. If you're writing CSS
-  to undo the template, you picked the wrong pattern. No gradients, shadows,
-  animation or icons; right-align numbers with tabular figures.
-
-Write it into the task folder (`<out>/report.html`) and tell the user the path.
+Start from `assets/report_template.html` and follow `references/report.md`
+for its structure, columns and visual rules. Write it into the task folder
+(`<out>/report.html`) and tell the user the path.
 
 ### The reply
 
@@ -494,5 +473,8 @@ question. A single-product answer may be one table and a verdict.
   attributes, ...) belong to that shop's client: run
   `uv run scripts/stores/<key>.py <command> ...` (Gjirafa sites:
   `gjirafa.py --site gjirafa50|zirafamall <command> ...`).
+- `references/pricing-and-stock.md`: what each shop's price, struck-through
+  price, member price and stock flag mean, with delivery fees and times.
+- `references/report.md`: the HTML report's structure and visual rules.
 - `references/client-contract.md`: the interface every store client
   implements. Read it before fixing a client or adding a shop.

@@ -5,6 +5,9 @@ authentication, read-only behavior and caveats. Check every member at once with
 `council.py run --out <out> --dry-run`: it resolves each CLI and prints its command
 without starting a round.
 
+Model IDs and CLI flags here and in `members.toml` are as of 2026-12-06. They change
+often: when a member fails, re-check with `--dry-run`, `agy models` and `opencode models`.
+
 A CLI that is not on `PATH` is reported as `missing`. The council never falls back to
 another model, because that would make scores and coverage misleading.
 

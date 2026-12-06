@@ -14,7 +14,7 @@ It works from any agent harness that can run a shell command.
 | `antigravity` | Gemini 4 Neon | `agy` | `gemini-4-neon` (+ `-<effort>`) | google |
 | `opencode` | DeepSeek v4.1 Flash | `opencode` | `opencode-go/deepseek-v4.1-flash` | deepseek |
 
-Every member runs at the same reasoning effort, `high` by default (`--effort`). The
+Default models as of 2026-12-06. Every member runs at the same reasoning effort, `high` by default (`--effort`). The
 agent excludes its own provider, so a Claude Code host runs the other three.
 Members are defined in [`references/members.toml`](references/members.toml); add one
 there or pass `--config <file>`. A missing CLI or model is reported, never substituted.

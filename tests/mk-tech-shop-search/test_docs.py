@@ -100,10 +100,12 @@ def doc_problems(text, allowed_flags):
 
 check("SKILL.md names only real commands and flags", not doc_problems(skill_md, ALL_FLAGS),
       doc_problems(skill_md, ALL_FLAGS))
-check("client-contract.md names only real commands and flags",
-      not doc_problems(read("references/client-contract.md"), ALL_FLAGS),
-      doc_problems(read("references/client-contract.md"), ALL_FLAGS))
-for ref in sorted(refs - {"client-contract"}):
+SHARED_REFS = {"client-contract", "pricing-and-stock", "report"}
+for ref in sorted(SHARED_REFS):
+    check(f"{ref}.md names only real commands and flags",
+          not doc_problems(read(f"references/{ref}.md"), ALL_FLAGS),
+          doc_problems(read(f"references/{ref}.md"), ALL_FLAGS))
+for ref in sorted(refs - SHARED_REFS):
     client = "gjirafa.py" if ref == "gjirafa" else ref + ".py"
     allowed = set().union(*MKSHOP.values(), *CLIENTS.get(client, {}).values())
     problems = doc_problems(read(f"references/{ref}.md"), allowed)
