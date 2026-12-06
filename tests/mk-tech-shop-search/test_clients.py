@@ -345,6 +345,17 @@ check("tehnomarket: without an ONLINE price, SMART is price_mkd",
       two[:2] == (19999, 22999) and two[2]["online"] is None, two)
 check("tehnomarket: ONLINE is a known label (no layout-change warning)", not tm._unknown_labels,
       tm._unknown_labels)
+li = tmk.BeautifulSoup(
+    '<li data-id="29400514"><div class="product-name" title="SAMSUNG RB34C672ES9/EK">'
+    '<a href="/product/29400514/x">SAMSUNG</a></div><div class="product-price"><div class="pull-left">'
+    '<div>Редовна Цена: <span class="nm">41,999</span></div>'
+    '<div class="smart-products">SMART цена: <strong><span class="nm">24,994</span></strong></div>'
+    '<div class="smart-products">ONLINE цена: <strong><span class="nm">23,244</span></strong></div>'
+    '</div></div></li>', "html.parser").li
+rec = tm.listing_record(li)
+got = (rec["price_mkd"], rec["regular_price_mkd"], rec.get("smart_price_mkd"))
+check("tehnomarket: a listing card with an ONLINE price keeps the SMART price beside it",
+      got == (23244, 41999, 24994), got)
 
 print(f"\n{fails} failure(s)")
 raise SystemExit(1 if fails else 0)

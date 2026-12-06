@@ -88,7 +88,8 @@ PRICE_NOTE_SMART = "SMART цена = the price the online cart charges (no card 
 PRICE_NOTE_ONLINE = ("ONLINE цена = the SMART price less the online discount the anonymous cart "
                      "applies (no card needed); the SMART price is in prices_shown")
 NOTES = ("price_mkd = the 'ONLINE цена' where shown, else the 'SMART цена': what the online cart "
-         "charges every buyer (no card needed; verified in the cart); regular_price_mkd = the higher 'Редовна Цена' shown "
+         "charges every buyer (no card needed; verified in the cart); smart_price_mkd = the SMART "
+         "price when an ONLINE price undercuts it; regular_price_mkd = the higher 'Редовна Цена' shown "
          "above it. No EAN anywhere; Шифра (sku) equals the product id. Listings carry "
          "per-store availability (yes/no for every location, no quantities). "
          "in_stock false = not orderable online. Search is AND over substrings of title AND "
@@ -793,6 +794,8 @@ class Tehnomarket:
                    "image": img.get("src") if img else None,
                    "price_note": PRICE_NOTE_ONLINE if raw.get("online") is not None else
                                  PRICE_NOTE_SMART if raw.get("smart") is not None else None}.items() if v}}
+        if raw.get("online") is not None and raw.get("smart") is not None:
+            rec["smart_price_mkd"] = raw["smart"]
         if ref is not None:
             rec["input"] = ref
         return rec
@@ -895,7 +898,7 @@ class Tehnomarket:
         if in_stock:
             params["stock"] = 1
         if lo:
-            # the server filters (and sorts) on the regular price; regular >= SMART, so only the lower
+            # the server filters (and sorts) on the regular price; regular >= price_mkd, so only the lower
             # bound can be pushed to the server. The exact range is applied to price_mkd below.
             params["pricerange"] = f"{lo}-999999999"
         brand_runs = f["brands"] or [None]
@@ -938,7 +941,7 @@ class Tehnomarket:
         log(f"  {label}: site reports {total_all}{' (server-filtered)' if params or f['brands'] else ''}, "
             f"returning {len(recs)}{' in stock' if in_stock else ''}")
         if not recs and (lo is not None or hi is not None):
-            log(f"  {label}: no products with a SMART price in {lo or 0}-{hi or 'max'} MKD")
+            log(f"  {label}: no products with a price_mkd in {lo or 0}-{hi or 'max'} MKD")
         return recs
 
     def facets(self, ref):
@@ -965,7 +968,7 @@ class Tehnomarket:
                     "token": "stock=1"})
         prices = [r["price_mkd"] for r in recs if r["price_mkd"] is not None]
         if prices:
-            out.append({"name": "price", "value": f"{min(prices)}-{max(prices)} MKD (SMART price)",
+            out.append({"name": "price", "value": f"{min(prices)}-{max(prices)} MKD (price_mkd)",
                         "count": len(prices), "token": f"price={min(prices)}-{max(prices)}"})
         node = target.get("node")
         if node is not None and node["children"]:
