@@ -674,7 +674,7 @@ with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     repo = make_repo(root)
     origin = root / "origin.git"
-    git(root, "init", "-q", "--bare", str(origin))
+    git(root, "init", "-q", "--bare", "-b", "main", str(origin))  # clones must start from main on any git
     git(repo, "remote", "add", "origin", str(origin))
     git(repo, "push", "-q", "origin", "main")
     # The PR head exists only on the remote as refs/pull/7/head, like a GitHub fork PR.
