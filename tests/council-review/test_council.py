@@ -110,6 +110,13 @@ with tempfile.TemporaryDirectory() as tmp:
         check("non-positive member timeout is rejected", False)
     except council.CouncilError as error:
         check("non-positive member timeout is rejected", "timeout" in str(error), error)
+    for extra, needle in (('stdout="xml"', "'stdout'"), ('usage="gemini"', "'usage'"), ('usage="copilot"', "{usage}")):
+        bad.write_text(f'[members.x]\nlabel="X"\nprovider="p"\ncommand="x"\nmodel="m"\nargs=[]\n{extra}\n')
+        try:
+            council.load_members(bad)
+            check(f"invalid {extra} is rejected", False)
+        except council.CouncilError as error:
+            check(f"invalid {extra} is rejected", needle in str(error), error)
 
 with tempfile.TemporaryDirectory() as tmp:
     bad = Path(tmp) / "bad.toml"
@@ -202,6 +209,61 @@ copilot = command("copilot", "low")
 check("copilot: writes and shell denied", "--deny-tool=write" in copilot and "--deny-tool=shell" in copilot)
 check("copilot: prompt and effort", arg_after(copilot, "-p") == values["launcher"] and arg_after(copilot, "--reasoning-effort") == "low")
 check("qwen: max uses xhigh", arg_after(command("qwen", "max"), "--model") == "opencode-go/qwen4-max#xhigh")
+check("every shipped member reports usage", all(m.get("usage") in council.USAGE_SHAPES for m in members.values()))
+check("JSON output flags match the stdout format", arg_after(claude, "--output-format") == "json" and "--json" in codex
+      and arg_after(agy, "--output-format") == "json" and arg_after(cursor, "--output-format") == "json"
+      and arg_after(opencode, "--format") == "json" and "--usage-output-file" in copilot)
+
+check("antigravity: commands, writes and MCP denied", '"command(*)"' in arg_after(agy, "--settings") and '"mcp(*)"' in arg_after(agy, "--settings"))
+check("copilot: only read tools", copilot[copilot.index("--available-tools") + 1:copilot.index("--available-tools") + 4] == ["view", "rg", "glob"])
+check("codex: no app connectors, MCP servers switched off", arg_after(codex, "--disable") == "apps" and members["codex"]["mcp_off"] == "codex")
+with tempfile.TemporaryDirectory() as tmp:
+    fake_codex = Path(tmp) / "fake_codex.py"
+    fake_codex.write_text(
+        "import json\nprint(json.dumps([{'name': 'browser', 'enabled': True}, {'name': 'off', 'enabled': False},"
+        " {'name': 'odd name', 'enabled': True}]))\n",
+        encoding="utf-8",
+    )
+    off, left_on = council.codex_mcp_off([sys.executable, str(fake_codex)], Path(tmp))
+    check("codex MCP servers: enabled ones switched off", off == ["-c", "mcp_servers.browser.enabled=false"], off)
+    check("codex MCP servers: unsafe names reported", left_on == ["odd name"], left_on)
+    off, left_on = council.codex_mcp_off([sys.executable, "-c", "import sys; sys.exit(1)"], Path(tmp))
+    check("codex MCP servers: a failed listing is reported", off == [] and left_on and "could not list" in left_on[0], left_on)
+
+# Each CLI's JSON: the answer and its usage.
+answer, records = council.decode_stdout("json", '{"type":"result","result":"VERDICT: APPROVE"}')
+check("json: answer from result", answer == "VERDICT: APPROVE" and len(records) == 1)
+check("json: response key (Antigravity)", council.decode_stdout("json", '{"response":"hi"}')[0] == "hi")
+check("json: plain text kept when not JSON", council.decode_stdout("json", "Error: boom\n")[0] == "Error: boom\n")
+opencode_events = (
+    '{"type":"step_start","part":{}}\n'
+    '{"type":"text","part":{"type":"text","text":"VERDICT: CHANGES"}}\n'
+    '{"type":"step_finish","part":{"cost":0.01,"tokens":{"input":100,"output":5,"reasoning":5,"cache":{"read":50,"write":0}}}}\n'
+)
+answer, records = council.decode_stdout("jsonl", opencode_events)
+check("jsonl: OpenCode text parts", answer == "VERDICT: CHANGES", answer)
+check("usage: OpenCode adds cache and reasoning", council.extract_usage("opencode", records) == {"input_tokens": 150, "output_tokens": 10, "cost_usd": 0.01})
+codex_events = (
+    '{"type":"item.completed","item":{"type":"agent_message","text":"VERDICT: APPROVE"}}\n'
+    '{"type":"turn.completed","usage":{"input_tokens":900,"cached_input_tokens":600,"output_tokens":7}}\n'
+)
+answer, records = council.decode_stdout("jsonl", codex_events)
+check("jsonl: Codex agent message", answer == "VERDICT: APPROVE", answer)
+check("usage: Codex input already includes cache", council.extract_usage("codex", records) == {"input_tokens": 900, "output_tokens": 7})
+check("jsonl: events without text give no answer", council.decode_stdout("jsonl", '{"type":"step_start"}\n')[0] == "")
+check("usage: Antigravity", council.extract_usage("antigravity", [{"usage": {"input_tokens": 3, "output_tokens": 4}}]) == {"input_tokens": 3, "output_tokens": 4})
+check("usage: Cursor", council.extract_usage("cursor", [{"usage": {"inputTokens": 8, "outputTokens": 2}}]) == {"input_tokens": 8, "output_tokens": 2})
+check("usage: nothing reported is None", council.extract_usage("claude", [{"result": "x"}]) is None)
+check("usage cell", council.usage_cell({"input_tokens": 1500, "output_tokens": 500, "premium_requests": 2}) == "2.0k tokens, 2 premium requests")
+
+# By file: shown only when one file's findings span rows.
+spread = council.by_file_table([
+    {"file": "err.txt", "items": [({"severity": "should"}, {"label": "A"})]},
+    {"file": "app.py", "items": [({"severity": "nit"}, {"label": "A"})]},
+    {"file": "err.txt", "items": [({"severity": "blocker"}, {"label": "B"})]},
+])
+check("by file: merges rows of one file", "| err.txt | 1, 3 | blocker | 2: A, B |" in "\n".join(spread), spread)
+check("by file: skipped when every file has one row", council.by_file_table([{"file": "a", "items": [({"severity": "nit"}, {"label": "A"})]}]) == [])
 check("kimi: medium uses low", arg_after(command("kimi", "medium"), "--model") == "opencode-go/kimi-k3.1-pro#low")
 try:
     council.select_members(members, None, None, None, "extreme")
@@ -434,6 +496,28 @@ with tempfile.TemporaryDirectory() as tmp:
         "print('VERDICT: APPROVE\\nSCORE: 10/10\\nFINDINGS: none')\n",
         encoding="utf-8",
     )
+    # A JSON-printing reviewer with Claude-shaped usage, and one that fails once and then
+    # answers, writing Copilot-shaped usage to {usage}.
+    (fakes / "approver.py").write_text(
+        "import json\n"
+        "print(json.dumps({'type': 'result', 'result': 'VERDICT: APPROVE\\nSCORE: 9/10\\nFINDINGS: none',\n"
+        "    'usage': {'input_tokens': 10, 'cache_read_input_tokens': 990, 'output_tokens': 50},\n"
+        "    'total_cost_usd': 0.5}))\n",
+        encoding="utf-8",
+    )
+    flaky_state = root / "flaky-ran"
+    (fakes / "flaky.py").write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"state = Path({str(flaky_state)!r})\n"
+        "if not state.exists():\n"
+        "    state.write_text('1')\n"
+        "    sys.exit('flaky: first run fails')\n"
+        "Path(sys.argv[1]).write_text(json.dumps({'totalPremiumRequestCost': 1,\n"
+        "    'modelMetrics': {'m': {'usage': {'inputTokens': 2000, 'outputTokens': 30}}}}))\n"
+        "print('VERDICT: APPROVE\\nSCORE: 10/10\\nFINDINGS: none')\n",
+        encoding="utf-8",
+    )
     py = json.dumps(sys.executable)
     config = root / "members.toml"
     config.write_text(
@@ -490,6 +574,34 @@ command = {py}
 model = "m"
 default = false
 args = ["-c", "print('VERDICT: APPROVE\\\\nSCORE: 10/10\\\\nFINDINGS: none')"]
+
+[members.approver]
+label = "Approver"
+provider = "h"
+command = {py}
+model = "m"
+default = false
+stdout = "json"
+usage = "claude"
+args = [{json.dumps(str(fakes / "approver.py"))}]
+
+[members.flaky]
+label = "Flaky"
+provider = "i"
+command = {py}
+model = "m"
+default = false
+usage = "copilot"
+args = [{json.dumps(str(fakes / "flaky.py"))}, "{{usage}}"]
+
+[members.envy]
+label = "Envy"
+provider = "j"
+command = {py}
+model = "m"
+default = false
+env = {{ COUNCIL_TEST_ENV = "on" }}
+args = ["-c", "import os; print('VERDICT: APPROVE\\\\nSCORE: ' + ('10' if os.environ.get('COUNCIL_TEST_ENV') == 'on' else '1') + '/10')"]
 
 [presets.solo]
 members = ["good"]
@@ -577,6 +689,42 @@ effort = "low"
     code, _, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "slow", "--timeout", "2")
     round6 = json.loads((out / "round-6" / "results.json").read_text(encoding="utf-8"))["results"][0]
     check("explicit --timeout beats the member's timeout", "after 2s" in (round6["error"] or ""), round6)
+
+    # Usage, retrying failed members, and skipping members that already approved.
+    code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "approver,flaky,good", "--target", "8")
+    round7 = {r["key"]: r for r in json.loads((out / "round-7" / "results.json").read_text(encoding="utf-8"))["results"]}
+    check("JSON answer is parsed", round7["approver"]["status"] == "ok" and round7["approver"]["score"] == 9, round7["approver"])
+    check("JSON usage is read", round7["approver"]["usage"] == {"input_tokens": 1000, "output_tokens": 50, "cost_usd": 0.5}, round7["approver"])
+    check("usage shown on the console", "1.1k tokens, $0.50" in stdout, stdout)
+    check("first flaky run fails", round7["flaky"]["status"] == "error", round7["flaky"])
+    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
+    round7 = {r["key"]: r for r in json.loads((out / "round-7" / "results.json").read_text(encoding="utf-8"))["results"]}
+    check("--retry-failed reruns only the failed member", code == 0 and "round 7: Flaky" in stdout, (stdout, stderr))
+    check("--retry-failed fills the same round", sorted(round7) == ["approver", "flaky", "good"] and round7["flaky"]["status"] == "ok", round7)
+    check("usage file is read", round7["flaky"]["usage"] == {"input_tokens": 2000, "output_tokens": 30, "premium_requests": 1}, round7["flaky"])
+    scores = (out / "scores.md").read_text(encoding="utf-8")
+    check("scores.md sums usage", "## Usage" in scores and "| Approver (m) | 1 | 1,000 | 50 | $0.50 |" in scores, scores)
+    code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
+    check("--retry-failed with nothing failed", code == 0 and "nothing to retry" in stdout, stdout)
+    code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed", "--members", "good")
+    check("--retry-failed takes no member options", code == 1 and "drop the member options" in stderr, stderr)
+    code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "approver,flaky,good", "--skip-approved")
+    round8 = json.loads((out / "round-8" / "results.json").read_text(encoding="utf-8"))
+    check("--skip-approved runs only members that did not approve", [r["key"] for r in round8["results"]] == ["good"], round8["results"])
+    check("--skip-approved records who was skipped", sorted(s["key"] for s in round8["skipped"]) == ["approver", "flaky"], round8["skipped"])
+    check("skipped members appear in the target line", "approved earlier and not rerun: Approver (9/10 in round 7)" in stdout, stdout)
+    code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "approver", "--target", "9", "--skip-approved")
+    check("all approved: nothing to run", code == 0 and "nothing to run" in stdout and not (out / "round-9").exists(), stdout)
+    code, _, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "approver", "--target", "9.5", "--skip-approved")
+    check("a higher target reruns an approver below it", (out / "round-9" / "results.json").is_file())
+    code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--skip-approved", "--round", "2")
+    check("--skip-approved with --round is an error", code == 1 and "drop --round" in stderr, stderr)
+    run_main("run", "--out", str(out), "--config", str(config), "--members", "envy")
+    envy = json.loads((out / "round-10" / "results.json").read_text(encoding="utf-8"))["results"][0]
+    check("member env reaches the CLI", envy["score"] == 10, envy)
+    check("opencode members may only read", all(
+        '"*":"deny","read":"allow"' in m["env"].get("OPENCODE_CONFIG_CONTENT", "") for m in members.values() if m["command"] == "opencode"
+    ))
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--preset", "nope")
     check("unknown preset is an error", code == 1 and "unknown preset" in stderr, stderr)
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--max-parallel", "0")

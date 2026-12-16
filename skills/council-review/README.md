@@ -125,6 +125,8 @@ uv run scripts/council.py check --exclude-provider anthropic
 --blind                       hide the brief, PR description and ledger
 --no-ledger                   do not show earlier rounds' decisions to reviewers
 --round N                     re-run a specific round
+--retry-failed                rerun the latest round's failed members (timeout, error, no verdict)
+--skip-approved               leave out members that approved last round (and met --target)
 --allow-incomplete-brief      run with TODO(agent) markers left in the brief
 --dry-run                     print each member's command; no round, no scores
 ```
@@ -141,24 +143,35 @@ checkout.
 - `checkout/`: the throwaway worktree, with the inputs copied to a fresh
   `checkout/.council-inputs-<random>/` folder;
 - `round-N/`: per member `prompt-<key>.md`, `<key>.md` (answer), `<key>.stdout`,
-  `<key>.stderr`, plus `results.json` with status, verdict, score and parsed findings,
-  and `findings.md` with the findings grouped by location and member count;
-- `scores.md`: the score table across rounds, and whether the target was met;
+  `<key>.stderr`, plus `results.json` with status, verdict, score, parsed findings and
+  token usage, and `findings.md` with the findings grouped by location and member count
+  (and by file, when one file's findings span several rows);
+- `scores.md`: the score table across rounds, tokens and cost per member, and whether
+  the target was met;
 - `council-report.md`: written by the agent.
 
 ## Read-only behavior
 
-Each member runs with its CLI's read-only settings: Claude with read-only tools and
-no MCP servers, Codex with `--sandbox read-only`, OpenCode with `--agent plan`, Cursor
-with `--mode ask`, Copilot with writes and shell denied. Antigravity has no read-only
-print mode and runs with `--sandbox`. Every member reviews a throwaway
+Each member runs with its CLI's read-only settings, and none can reach your MCP servers
+(a browser, say), because a reviewed change could ask a member to use them:
+
+| Member | Restrictions |
+|---|---|
+| Claude | read-only tools only, no MCP servers |
+| Codex | `--sandbox read-only`; the script switches off each MCP server in your Codex config, and `--disable apps` drops app connectors |
+| Antigravity | deny rules for commands, file writes and edits, and MCP tools, which win over a `toolPermission = "always-proceed"` user setting |
+| OpenCode members | plan agent, with every tool denied except read, grep, glob and list |
+| Cursor | `--mode ask` (no writes or shell); MCP servers stay off |
+| Copilot | only the view, rg and glob tools |
+
+Every member reviews a throwaway
 worktree, not your checkout. The script hashes HEAD plus every dirty and untracked file
 before and after the round and reports any change; it does not see writes to ignored
 files. `run` refuses to start when the checkout changed since `prepare`. On timeout,
 the whole process tree is killed.
 
-Read-only modes stop writes, not execution: Codex and Antigravity can run the
-reviewed code's tests or scripts inside their sandboxes. They also limit what a model
+Codex's sandbox stops writes and network, not execution: it can run the reviewed code's
+tests or scripts. Read-only settings also limit what a model
 does, not what the CLI loads. A CLI may load
 project configuration or plugins from the reviewed checkout before the model runs; the
 Claude member skips project settings with `--setting-sources user`, and the others are

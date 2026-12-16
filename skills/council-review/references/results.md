@@ -21,9 +21,14 @@ Per member:
 - `elapsed_s`: wall time.
 - `error` and, when the CLI exited with an error, `stderr_tail`: the last line of its
   stderr, usually the sign-in or model error.
+- `usage`: `input_tokens` (cached input included), `output_tokens`, and `cost_usd` or
+  `premium_requests` when the CLI reports them; `null` when it reports nothing. A member
+  that timed out keeps the usage it reported before it was stopped.
+- `warning`: set when the script could not switch off all of a member's MCP servers.
 
 Per round: `head`, `blind`, `ledger` (whether reviewers saw the ledger), `focus`,
-`target`, `excluded` and `worktree_changed`.
+`target`, `skipped` (members left out by `--skip-approved`, with the round and score of
+their approval), `excluded` and `worktree_changed`.
 
 Severity labels `blocker`, `should` and `nit` are kept; `critical`, `major` and `minor`
 map to them. Any other label gets severity `unknown` with its raw `label`: judge it
@@ -35,13 +40,18 @@ yourself.
 within three lines of each other, and sorts the groups by worst severity, then by how
 many members raised them. Grouping is mechanical: two members at the same line may
 describe different bugs, and one bug may be reported at two places. Use it to find
-agreement quickly, then verify each claim.
+agreement quickly, then verify each claim. When one file's findings span several rows,
+a "By file" table follows with the members per file, because a finding about a whole
+file (a stray log, say) is often reported at different lines.
 
 ## scores.md
 
 `<out>/scores.md` is the score table across rounds, one row per member, model and
-effort. Report it unchanged. With `--target N`, it ends with whether every member of the
-latest round scored at least N; a member without a score has not met it.
+effort. Report it unchanged. A "Usage" table follows with each member's tokens and cost
+summed over all rounds, as each CLI reports them; CLIs count differently, so compare
+sizes, not exact numbers. With `--target N`, it ends with whether every member of the
+latest round scored at least N; a member without a score has not met it, and members
+skipped by `--skip-approved` are listed with the score they approved with.
 
 ## Score scale
 

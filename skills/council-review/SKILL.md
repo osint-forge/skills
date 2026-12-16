@@ -86,13 +86,16 @@ blocker), so scores from different members are comparable.
   may start fixes in the user's checkout meanwhile; after `prepare --in-place`, edit
   nothing until the round ends. `run` refuses to start when the reviewed checkout
   changed since `prepare`; run `prepare` again.
-- **Re-run one member** with `--round N --members <key>`; the others' results stay.
+- **Re-run failed members** with `--retry-failed`: it reruns the latest round's members
+  that timed out, errored or gave no verdict, into that round, as they ran. For one
+  specific member use `--round N --members <key>`; the others' results stay.
 - **Options:** `--focus security,concurrency` asks for extra attention to named areas;
   `--max-parallel N` limits how many members run at once (rate limits, slow machines).
 
 Read `round-N/results.json` for each member's status, verdict, score and parsed
 findings, `round-N/findings.md` for the findings grouped by location with how many
-members raised each, and `<out>/scores.md` for the score table across rounds. Use the
+members raised each, and `<out>/scores.md` for the score table across rounds and each
+member's tokens and cost, as its CLI reports them. Use the
 scores as-is: a member without a parsed score is `no score`. Never invent or adjust a
 score. Exit codes, result fields and severity labels: `references/results.md`.
 
@@ -121,7 +124,9 @@ Re-run the covering checks. Then decide whether another round is worth its cost:
 - Start a new round only when you fixed a blocker or should. Run `prepare` again (it
   refreshes the worktree and patch, keeps the brief and ledger; for a PR with unpushed
   fixes use `--base <PR base>` and the same `--out`), update the brief's checks, then
-  `run`.
+  `run`. Add `--skip-approved` to leave out members that approved last round (at the
+  target, if set) when your fixes do not touch what they reviewed; the target line
+  still lists them.
 - Stop when the target is met (`--target N` reports it in `scores.md`), when a round
   returns only nits, or after three rounds. Report what is still open instead of looping.
 - Resist scope creep. Never add tests or helpers just to chase a nit or a higher score.
@@ -132,9 +137,9 @@ Re-run the covering checks. Then decide whether another round is worth its cost:
 
 Write `<out>/council-report.md` from `assets/report-template.md` and give the user the
 same summary: head commit, rounds, members excluded or unavailable, the score table from
-`scores.md` unchanged with each member's time, the recommendation, verified blockers and
-shoulds, disagreements and your call, fixes, deferred and declined findings, and checks
-run with their results.
+`scores.md` unchanged with each member's time and usage, the recommendation, verified
+blockers and shoulds, disagreements and your call, fixes, deferred and declined
+findings, and checks run with their results.
 
 Do not post a PR comment or review, or edit the PR description, unless the user asks.
 If they ask to record it on the PR, add a "Council review" section to the description,
@@ -146,11 +151,13 @@ later rather than deleting by hand.
 
 ## Safety
 
-Members run inside the reviewed code. Read-only modes stop writes, not everything:
-Codex and Antigravity may run commands (tests, scripts) from the reviewed code in their
-sandboxes, and some CLIs load project config or plugins from the checkout (see
-`references/cli-models.md`). For a PR from an untrusted author, exclude such members
-or review on an isolated machine. The change, brief and context go to every member's
+Members run inside the reviewed code, which may try to instruct them. Each runs with
+only read tools and none of the user's MCP servers, except Codex, which may run
+commands (tests, scripts) from the reviewed code in its read-only sandbox. Some CLIs
+load project config or plugins from the checkout (see `references/cli-models.md`). If
+a member warns that MCP servers were left on, tell the user. For a PR from an untrusted
+author, exclude Codex or review on an isolated machine. The change, brief and context
+go to every member's
 provider; do not run a council on changes with secrets or data the user cannot share.
 
 Member commands, read-only modes, install and auth notes: `references/cli-models.md`.
