@@ -306,6 +306,22 @@ linked = council.parse_review(
 )
 locations = [(f["file"], f["line"]) for f in linked["findings"]]
 check("parse: Markdown link locations", locations == [("a.py", 3), ("b.py", 9), ("src/my file.py", 4)], linked["findings"])
+text_links = council.parse_review(
+    "VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\n"
+    "- [should] a.py:3 - Calls handlers[i](req) unchecked. Fix: see [the docs](https://x.test/y)\n"
+)["findings"][0]
+check("parse: links in the claim and fix are kept", "handlers[i](req)" in text_links["claim"] and "(https://x.test/y)" in text_links["fix"], text_links)
+trailing = council.parse_review(
+    "VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\n- [nit] a.py:1 - x. Fix: y\nOverall the change looks fine.\n- not a finding\n"
+)["findings"]
+check("parse: an unindented note does not join the last finding", len(trailing) == 1 and trailing[0]["fix"] == "y", trailing)
+uninstalled = council.target_line({"target": 9, "round": 1, "results": [
+    {"label": "A", "status": "ok", "score": 9, "verdict": "APPROVE"},
+    {"label": "B", "status": "missing", "score": None, "verdict": None},
+]})
+check("target: a member that never ran is not met", uninstalled.startswith("Target 9/10 not met") and "B (" in uninstalled, uninstalled)
+none_but = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\nNone of these block merge, but:\n")
+check("parse: 'None of these...' is not 'no findings'", not none_but["no_findings"], none_but)
 check("parse: link claim is clean", linked["findings"][0]["claim"] == "One.", linked["findings"][0])
 quoted = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\n- [nit] a.py:1 - Says Fix: in docs. Fix: reword\n")
 check("parse: the last Fix: starts the fix", quoted["findings"][0]["fix"] == "reword" and "Fix: in docs" in quoted["findings"][0]["claim"], quoted)
@@ -556,8 +572,11 @@ effort = "low"
     started = time.monotonic()
     code, _, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "slow,good", "--max-parallel", "1")
     round5 = {r["key"]: r for r in json.loads((out / "round-5" / "results.json").read_text(encoding="utf-8"))["results"]}
-    check("member timeout overrides --timeout", round5["slow"]["status"] == "timeout" and time.monotonic() - started < 25, round5["slow"])
+    check("member timeout applies without --timeout", round5["slow"]["status"] == "timeout" and time.monotonic() - started < 25, round5["slow"])
     check("--max-parallel still runs every member", round5["good"]["status"] == "ok")
+    code, _, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "slow", "--timeout", "2")
+    round6 = json.loads((out / "round-6" / "results.json").read_text(encoding="utf-8"))["results"][0]
+    check("explicit --timeout beats the member's timeout", "after 2s" in (round6["error"] or ""), round6)
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--preset", "nope")
     check("unknown preset is an error", code == 1 and "unknown preset" in stderr, stderr)
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--max-parallel", "0")
@@ -588,6 +607,25 @@ effort = "low"
         council.shutil.rmtree = real_rmtree
     council.remove_tree(locked, attempts=1)
     check("remove_tree deletes an unlocked folder", not locked.exists())
+
+    # A failure during check must surface, not the scratch folder's cleanup error.
+    real_run_members, real_remove_tree = council.run_members, council.remove_tree
+    try:
+        def boom(*a, **k):
+            raise RuntimeError("boom")
+
+        def locked_tree(*a, **k):
+            raise council.CouncilError("cannot delete: still has it open")
+
+        council.run_members, council.remove_tree = boom, locked_tree
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                council.main(["check", "--config", str(config), "--members", "ping"])
+            check("check keeps the original error over a cleanup failure", False)
+        except RuntimeError as error:
+            check("check keeps the original error over a cleanup failure", str(error) == "boom", error)
+    finally:
+        council.run_members, council.remove_tree = real_run_members, real_remove_tree
 
     # The default output folder includes a hash of the repository path.
     code, stdout, stderr = run_main("prepare", "--repo", str(repo))

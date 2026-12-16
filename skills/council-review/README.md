@@ -113,7 +113,7 @@ uv run scripts/council.py check --exclude-provider anthropic
 --effort high                 low, medium, high, xhigh or max for every member
 --exclude-provider anthropic  skip a provider or member key (repeatable)
 --config members.toml         alternative members file
---timeout 900                 seconds per member (check: 180); a member's timeout wins
+--timeout 900                 seconds per member, over a member's own timeout (default: the member's, else 900; check 180)
 --max-parallel 2              run at most this many members at once
 ```
 

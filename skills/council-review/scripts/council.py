@@ -414,8 +414,12 @@ SCORE_RE = re.compile(
     rf"^{_DECOR}SCORE{_DECOR}:{_DECOR}(\d+(?:\.\d+)?)(?!\d|\.\d)(?:[ \t]*/[ \t]*10(?!\d|\.\d)|(?![ \t]*/))",
     re.I | re.M,
 )
-# "FINDINGS: none", also with "none" on the next line.
-NONE_RE = re.compile(rf"^{_DECOR}FINDINGS{_DECOR}:{_DECOR}(?:\n{_DECOR}(?:[-*][ \t]*)?)?(?:none|no findings)\b", re.I | re.M)
+# "FINDINGS: none", or "none" alone on the next line ("None of these block, but:" is not that).
+NONE_RE = re.compile(
+    rf"^{_DECOR}FINDINGS{_DECOR}:{_DECOR}(?:(?:none|no findings)\b"
+    rf"|\n{_DECOR}(?:[-*][ \t]*)?(?:none|no findings){_DECOR}\.?[ \t]*$)",
+    re.I | re.M,
+)
 # Whitespace is [ \t] and the body starts with \S, so no two parts can match the same text.
 FINDING_RE = re.compile(
     r"^[ \t]*(?:[-*]|\d+[.)])[ \t]*[*_`]*\[([A-Za-z][\w-]{1,19})\][*_`]*[ \t]*(\S.*)$",
@@ -443,7 +447,8 @@ def unlink(match: re.Match) -> str:
     return text
 FIX_RE = re.compile(r"\bFix:", re.I)
 FENCE_RE = re.compile(r"^[ \t]*(```|~~~)")
-BLOCK_LABEL_RE = re.compile(rf"^{_DECOR}(?:VERDICT|SCORE|FINDINGS){_DECOR}:", re.I)
+# A wrapped line is indented under its finding and does not start a new list item.
+CONTINUATION_RE = re.compile(r"^[ \t]+(?![-*+][ \t]|\d+[.)][ \t])\S")
 
 
 def finding_bodies(section: str) -> list[tuple[str, str]]:
@@ -455,10 +460,10 @@ def finding_bodies(section: str) -> list[tuple[str, str]]:
         if match:
             current = [match.group(1), match.group(2).strip()]
             found.append(current)
-        elif current is not None and line.strip() and not FENCE_RE.match(line) and not BLOCK_LABEL_RE.match(line):
+        elif current is not None and CONTINUATION_RE.match(line) and not FENCE_RE.match(line):
             current[1] += " " + line.strip()
         else:
-            current = None  # a blank line, a fence or the next label ends the finding
+            current = None  # anything not indented under the finding ends it: a note, a label, a fence
     return [(label, body) for label, body in found]
 
 
@@ -479,7 +484,8 @@ def parse_review(text: str) -> dict:
 
     findings = []
     for raw_label, raw_body in finding_bodies(section):
-        body = LINK_RE.sub(unlink, raw_body)
+        # Only a leading link is a location; links in the claim or fix are the reviewer's text.
+        body = LINK_RE.sub(unlink, raw_body, count=1) if LINK_RE.match(raw_body) else raw_body
         # The fix comes last, so split at the last "Fix:"; a claim may quote the word.
         parts = FIX_RE.split(body)
         claim, fix = ("Fix:".join(parts[:-1]), parts[-1]) if len(parts) > 1 else (body, "")
@@ -595,14 +601,16 @@ def run_member(
     checkout: Path,
     inputs: Path,
     round_dir: Path,
-    timeout: int,
+    timeout: int | None,
     blind: bool,
     dry_run: bool,
     focus: list[str] | None = None,
     ledger: bool = False,
     prompt: str | None = None,
+    default_timeout: int = 900,
 ) -> dict:
-    timeout = member.get("timeout") or timeout
+    # An explicit --timeout wins, then the member's own timeout, then the command's default.
+    timeout = timeout or member.get("timeout") or default_timeout
     result = {
         "key": key,
         "label": member["label"],
@@ -1033,13 +1041,14 @@ def write_scores(out: Path) -> Path:
 
 
 def target_line(data: dict) -> str:
-    """Whether every member of the round reached the target score; a missing score never does."""
+    """Whether every member of the round reached the target score; a member with no score never does,
+    including one whose CLI is not installed."""
     target = data["target"]
     shown = int(target) if float(target).is_integer() else target
     short = [
         f"{r['label']} ({score_cell(r)})"
         for r in data["results"]
-        if r["status"] not in ("missing",) and (r.get("score") is None or r["score"] < target)
+        if r.get("score") is None or r["score"] < target
     ]
     if short:
         return f"Target {shown}/10 not met in round {data['round']}: " + ", ".join(short)
@@ -1241,6 +1250,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         inputs=inputs,
         round_dir=round_dir,
         timeout=args.timeout,
+        default_timeout=args.default_timeout,
         blind=args.blind,
         dry_run=args.dry_run,
         focus=split_list(args.focus) or None,
@@ -1321,12 +1331,16 @@ def cmd_check(args: argparse.Namespace) -> int:
             inputs=inputs,
             round_dir=round_dir,
             timeout=args.timeout,
+            default_timeout=args.default_timeout,
             blind=True,
             dry_run=False,
             prompt=CHECK_PROMPT,
         )
     except BaseException:
-        remove_tree(scratch, attempts=3)
+        try:
+            remove_tree(scratch, attempts=3)
+        except CouncilError as error:
+            say(f"note: {error}")  # keep the original error or interrupt, not the cleanup failure
         raise
     if all(r["status"] == "ok" for r in results):
         try:
@@ -1385,7 +1399,12 @@ def build_parser() -> argparse.ArgumentParser:
             choices=EFFORT_LEVELS,
             help=f"reasoning effort for every member (default: the preset's, else {DEFAULT_EFFORT})",
         )
-        p.add_argument("--timeout", type=int, default=timeout, help=f"seconds per member (default: {timeout})")
+        p.add_argument(
+            "--timeout",
+            type=int,
+            help=f"seconds per member; overrides a member's own timeout (default: the member's, else {timeout})",
+        )
+        p.set_defaults(default_timeout=timeout)
         p.add_argument("--max-parallel", type=int, help="run at most this many members at once (default: all)")
 
     run = sub.add_parser("run", help="run one review round")

@@ -75,7 +75,7 @@ blocker), so scores from different members are comparable.
 - **Check first.** `run --dry-run` resolves every member's CLI and prints its command
   without running it.
 - **Run it in the background when your harness limits foreground commands.** A round
-  can take up to `--timeout` seconds (default 900; a member's own `timeout` wins) and
+  can take up to `--timeout` seconds (default: a member's own `timeout`, else 900) and
   prints nothing until the first member finishes. Send its output to a log, for example
   `uv run <skill>/scripts/council.py run --out "<out>" ... > "<out>/run.log" 2>&1`, and
   wait until `<out>/round-N/results.json` exists (it is written last) or the process

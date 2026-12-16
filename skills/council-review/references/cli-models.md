@@ -190,7 +190,7 @@ output = "stdout"        # or "file" with {final} in args
 args = ["review", "--model", "{model}", "--reasoning", "{effort}", "--read-only"]
 # Map every level; omit the table and {effort} if the CLI has no reasoning setting.
 effort = { low = "low", medium = "medium", high = "high", xhigh = "high", max = "high" }
-timeout = 600            # optional: seconds for this member instead of --timeout
+timeout = 600            # optional: default seconds for this member; --timeout overrides it
 ```
 
 A preset is a named member set: `[presets.<name>]` with `members = [...]` and an optional
