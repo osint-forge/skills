@@ -23,8 +23,9 @@ Per member:
   stderr, usually the sign-in or model error.
 - `usage`: `input_tokens` (cached input included), `output_tokens`, and `cost_usd` or
   `premium_requests` when the CLI reports them; `null` when it reports nothing. A member
-  that timed out keeps the usage it reported before it was stopped.
-- `warning`: set when the script could not switch off all of a member's MCP servers.
+  that timed out keeps the usage it reported before it was stopped, and a rerun into
+  the same round adds to the earlier attempt's usage.
+- `attempts`: how many times the member ran in this round, when more than once.
 
 Per round: `head`, `blind`, `ledger` (whether reviewers saw the ledger), `focus`,
 `target`, `skipped` (members left out by `--skip-approved`, with the round and score of

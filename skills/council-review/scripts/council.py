@@ -44,7 +44,7 @@ BRIEF_FILE = "brief.md"
 LEDGER_FILE = "ledger.md"
 FINDINGS_FILE = "findings.md"
 TODO_MARK = "TODO(agent):"
-PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final", "usage")
+PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final", "usage", "settings")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "high"
 # cmd.exe re-parses the arguments of .cmd/.bat shims; these characters are unsafe there.
@@ -217,6 +217,9 @@ def load_members(path: Path) -> dict[str, dict]:
         env = member.setdefault("env", {})
         if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
             raise CouncilError(f"{where}: 'env' must map variable names to strings")
+        settings = member.get("settings")
+        if settings is not None and (not isinstance(settings, str) or "{settings}" not in joined):
+            raise CouncilError(f"{where}: 'settings' must be a string, with {{settings}} in args")
         if member.get("mcp_off") not in (None, "codex"):
             raise CouncilError(f"{where}: 'mcp_off' must be 'codex'")
         member.setdefault("stdout", "text")
@@ -316,36 +319,46 @@ def resolve_executable(command: str) -> list[str] | None:
 
 
 SAFE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
-_mcp_off: dict[str, tuple[list[str], list[str]]] = {}
+_mcp_off: dict[str, list[str]] = {}
 _mcp_off_lock = threading.Lock()
 
 
-def codex_mcp_off(base: list[str], cwd: Path) -> tuple[list[str], list[str]]:
-    """-c overrides that switch off every MCP server Codex would load, and the names it could not.
+def codex_mcp_off(base: list[str], cwd: Path) -> list[str]:
+    """-c overrides that switch off every MCP server Codex would load.
 
     Codex has no flag that drops the user's MCP servers and still works on Windows, and with
-    approval_policy=never it calls their tools without asking (a browser, say).
+    approval_policy=never it calls their tools without asking (a browser, say). So this
+    fails closed: a listing that fails, or a server it cannot switch off, is an error.
     """
     with _mcp_off_lock:
-        if base[-1] not in _mcp_off:
+        if base[-1] in _mcp_off:
+            return _mcp_off[base[-1]]
+        servers = None
+        for _ in range(2):
             try:
                 servers = json.loads(run_cmd(base + ["mcp", "list", "--json"], cwd, timeout=60))
+                break
             except (CouncilError, ValueError):
-                servers = None
-            args: list[str] = []
-            left_on: list[str] = []
-            if not isinstance(servers, list):
-                left_on.append("(could not list MCP servers)")
-            for server in servers if isinstance(servers, list) else []:
-                if not isinstance(server, dict) or not server.get("enabled"):
-                    continue
-                name = server.get("name")
-                if isinstance(name, str) and SAFE_KEY_RE.fullmatch(name):
-                    args += ["-c", f"mcp_servers.{name}.enabled=false"]
-                else:
-                    left_on.append(str(name))
-            _mcp_off[base[-1]] = (args, left_on)
-        return _mcp_off[base[-1]]
+                continue
+        if not isinstance(servers, list):
+            raise CouncilError("cannot list Codex MCP servers to switch them off; not running Codex")
+        args: list[str] = []
+        unsafe: list[str] = []
+        for server in servers:
+            if not isinstance(server, dict) or not server.get("enabled"):
+                continue
+            name = server.get("name")
+            if isinstance(name, str) and SAFE_KEY_RE.fullmatch(name):
+                args += ["-c", f"mcp_servers.{name}.enabled=false"]
+            else:
+                unsafe.append(str(name))
+        if unsafe:
+            raise CouncilError(
+                f"cannot switch off Codex MCP server(s) {', '.join(unsafe)}; disable them in "
+                "~/.codex/config.toml or exclude Codex"
+            )
+        _mcp_off[base[-1]] = args  # only a successful listing is cached
+        return args
 
 
 PLACEHOLDER_RE = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
@@ -818,6 +831,11 @@ def run_member(
     usage_path = round_dir / f"{key}.usage.json"
     for path in (final, stdout_path, stderr_path, usage_path):
         path.unlink(missing_ok=True)
+    # Settings go in a file, not an argument: JSON quotes are unsafe through a .cmd shim.
+    settings_file = inputs / f"settings-{key}.json"
+    settings_file.unlink(missing_ok=True)  # never write through a planted link
+    if member.get("settings") is not None:
+        write_text(settings_file, member["settings"])
 
     base = resolve_executable(member["command"])
     if base is None:
@@ -832,6 +850,7 @@ def run_member(
         "cwd": str(checkout),
         "final": str(final),
         "usage": str(usage_path),
+        "settings": str(settings_file),
     }
     try:
         command = build_command(member, base, values)
@@ -839,10 +858,12 @@ def run_member(
         result["status"], result["error"] = "error", str(error)
         return result
     if member.get("mcp_off") == "codex" and not dry_run:
-        off, left_on = codex_mcp_off(base, checkout)
+        try:
+            off = codex_mcp_off(base, checkout)
+        except CouncilError as error:
+            result["status"], result["error"] = "error", str(error)
+            return result
         command = command[: len(base) + 1] + off + command[len(base) + 1 :]  # after the subcommand
-        if left_on:
-            result["warning"] = f"MCP servers left on: {', '.join(left_on)}"
     result["command"] = command
     if dry_run:
         result["status"] = "planned"
@@ -1286,13 +1307,16 @@ def target_line(data: dict) -> str:
         if r.get("score") is None or r["score"] < target
     ]
     skipped = data.get("skipped") or []
-    note = (
-        " (approved earlier and not rerun: "
-        + ", ".join(f"{s['label']} ({s['score']}/10 in round {s['round']})" for s in skipped)
-        + ")"
-        if skipped
-        else ""
-    )
+
+    def approval(entry: dict) -> str:
+        score = "no score" if entry.get("score") is None else f"{entry['score']}/10"
+        head = entry.get("head") or ""
+        other = head and data.get("head") and head.lower() != data["head"].lower()
+        return f"{entry['label']} ({score} in round {entry['round']}" + (f", on {head[:12]}" if other else "") + ")"
+
+    note = f" (approved earlier and not rerun: {', '.join(approval(s) for s in skipped)})" if skipped else ""
+    if any(s.get("head") and data.get("head") and s["head"].lower() != data["head"].lower() for s in skipped):
+        note += "; some approvals were for an earlier commit"
     if short:
         return f"Target {shown}/10 not met in round {data['round']}: " + ", ".join(short) + note
     return f"Target {shown}/10 met by every member in round {data['round']}.{note}"
@@ -1471,7 +1495,13 @@ def load_round(out: Path, number: int | None) -> tuple[int, dict]:
     path = out / f"round-{number}" / RESULTS_FILE
     if not path.is_file():
         raise CouncilError(f"{path} not found")
-    return number, json.loads(path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CouncilError(f"cannot read {path}: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise CouncilError(f"{path} is not a round's results")
+    return number, data
 
 
 def plan_retry(args: argparse.Namespace, out: Path, session: dict) -> list[str] | None:
@@ -1511,7 +1541,11 @@ def drop_approved(
         return members, [], None, target
     target = data.get("target") if target is None else target
     fields = ("key", "label", "model", "effort", "verdict", "score")
-    earlier_answers = [{k: r.get(k) for k in fields} | {"round": number} for r in data["results"] if r["status"] == "ok"]
+    earlier_answers = [
+        {k: r.get(k) for k in fields} | {"round": number, "head": data.get("head")}
+        for r in data["results"]
+        if r["status"] == "ok"
+    ]
     earlier_answers += data.get("skipped") or []
     remaining, skipped = {}, []
     for key, member in members.items():
@@ -1597,8 +1631,6 @@ def cmd_run(args: argparse.Namespace) -> int:
             used = usage_cell(result.get("usage"))
             say(f"  done {result['label']:<32} {score_cell(result):<20} {result['elapsed_s']:>6.1f}s  "
                 + (f"[{used}] " if used else "") + detail)
-            if result.get("warning"):
-                say(f"       WARNING {result['label']}: {result['warning']}")
 
     ordered = run_members(
         members,
@@ -1631,6 +1663,15 @@ def cmd_run(args: argparse.Namespace) -> int:
             say(f"WARNING: round {number} so far reviewed {earlier_round['head'][:12]}; its other members' "
                 "results are for that commit, not this one. Start a new round to compare like with like.")
         rerun = {r["key"] for r in ordered}
+        for result in ordered:  # a rerun's tokens add to the earlier attempt's, which were spent too
+            earlier = next((r for r in earlier_round.get("results", []) if r.get("key") == result["key"]), None)
+            if earlier and earlier.get("usage"):
+                total = dict(result.get("usage") or {"input_tokens": 0, "output_tokens": 0})
+                for field, value in earlier["usage"].items():
+                    total[field] = round(total.get(field, 0) + value, 4)
+                result["usage"] = total
+            if earlier:
+                result["attempts"] = earlier.get("attempts", 1) + 1
         ordered = [r for r in earlier_round.get("results", []) if r.get("key") not in rerun] + ordered
         skipped = skipped or earlier_round.get("skipped", [])
     payload = {
@@ -1682,8 +1723,6 @@ def cmd_check(args: argparse.Namespace) -> int:
             if result["status"] == "error" and result.get("stderr_tail"):
                 detail += f": {result['stderr_tail']}"
             detail = detail or usage_cell(result.get("usage"))
-            if result.get("warning"):
-                detail += f" WARNING: {result['warning']}"
             say(f"  {result['label']:<32} {state:<9} {result['elapsed_s']:>6.1f}s  {detail}")
 
         results = run_members(

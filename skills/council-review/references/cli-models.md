@@ -86,9 +86,10 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   `--ignore-user-config` on Windows also drops the sandbox settings so Codex can run no
   command. So the member sets `mcp_off = "codex"`: before each run the script reads
   `codex mcp list --json` and adds `-c mcp_servers.<name>.enabled=false` for every
-  enabled server. A server whose name it cannot pass safely, or a failed listing, is
-  reported as a warning. `--disable apps` drops the remote app connectors (site deploys,
-  account settings) the same way.
+  enabled server. If the listing fails twice, or a server name cannot be passed safely,
+  the member does not run (status `error`): it fails closed rather than run with your
+  servers on. `--disable apps` drops the remote app connectors (site deploys, account
+  settings) the same way.
 - `--json` prints events to stdout; the answer still comes from `--output-last-message`
   and the token usage from the `turn.completed` event.
 - Authenticate with `codex login`. Codex applies a project's `.codex/` config only to
@@ -105,9 +106,10 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   one-line instruction to read the prompt file (`-p=<launcher>`).
 - Read-only: no mode for it in print mode (`--mode plan` waits for approval), and with
   the user setting `toolPermission = "always-proceed"` Antigravity runs commands, writes
-  files and calls MCP tools without asking. The member passes
-  `--settings '{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)","mcp(*)"]}}'`:
-  settings for this run only, whose deny rules win over that setting. Tested: reads
+  files and calls MCP tools without asking. The member's `settings`,
+  `{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)","mcp(*)"]}}`, go to
+  a file passed with `--settings` (a file, because JSON quotes are unsafe through a `.cmd`
+  shim): settings for this run only, whose deny rules win over that setting. Tested: reads
   work; a shell command, a new file, an edit and an MCP call are each denied. Rule
   names matter: `run_command(*)`, `shell(*)` and the bare `write_file` deny nothing.
   `toolPermission = "request-review"` is no substitute: it still allowed a write, and a

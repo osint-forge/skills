@@ -110,7 +110,7 @@ with tempfile.TemporaryDirectory() as tmp:
         check("non-positive member timeout is rejected", False)
     except council.CouncilError as error:
         check("non-positive member timeout is rejected", "timeout" in str(error), error)
-    for extra, needle in (('stdout="xml"', "'stdout'"), ('usage="gemini"', "'usage'"), ('usage="copilot"', "{usage}")):
+    for extra, needle in (('stdout="xml"', "'stdout'"), ('usage="gemini"', "'usage'"), ('usage="copilot"', "{usage}"), ('settings="x"', "{settings}")):
         bad.write_text(f'[members.x]\nlabel="X"\nprovider="p"\ncommand="x"\nmodel="m"\nargs=[]\n{extra}\n')
         try:
             council.load_members(bad)
@@ -161,6 +161,7 @@ values = {
     "inputs": "IN",
     "cwd": "CWD",
     "final": "FINAL",
+    "settings": "SETTINGS",
 }
 
 
@@ -214,7 +215,8 @@ check("JSON output flags match the stdout format", arg_after(claude, "--output-f
       and arg_after(agy, "--output-format") == "json" and arg_after(cursor, "--output-format") == "json"
       and arg_after(opencode, "--format") == "json" and "--usage-output-file" in copilot)
 
-check("antigravity: commands, writes and MCP denied", '"command(*)"' in arg_after(agy, "--settings") and '"mcp(*)"' in arg_after(agy, "--settings"))
+check("antigravity: settings passed as a file", arg_after(agy, "--settings") == "SETTINGS" and not any('"' in a for a in agy))
+check("antigravity: commands, writes and MCP denied", '"command(*)"' in members["antigravity"]["settings"] and '"mcp(*)"' in members["antigravity"]["settings"])
 check("copilot: only read tools", copilot[copilot.index("--available-tools") + 1:copilot.index("--available-tools") + 4] == ["view", "rg", "glob"])
 check("codex: no app connectors, MCP servers switched off", arg_after(codex, "--disable") == "apps" and members["codex"]["mcp_off"] == "codex")
 with tempfile.TemporaryDirectory() as tmp:
@@ -224,11 +226,22 @@ with tempfile.TemporaryDirectory() as tmp:
         " {'name': 'odd name', 'enabled': True}]))\n",
         encoding="utf-8",
     )
-    off, left_on = council.codex_mcp_off([sys.executable, str(fake_codex)], Path(tmp))
+    try:
+        council.codex_mcp_off([sys.executable, str(fake_codex)], Path(tmp))
+        check("codex MCP servers: an unsafe name stops Codex", False)
+    except council.CouncilError as error:
+        check("codex MCP servers: an unsafe name stops Codex", "odd name" in str(error), error)
+    fake_codex.write_text(
+        "import json\nprint(json.dumps([{'name': 'browser', 'enabled': True}, {'name': 'off', 'enabled': False}]))\n",
+        encoding="utf-8",
+    )
+    off = council.codex_mcp_off([sys.executable, str(fake_codex)], Path(tmp))
     check("codex MCP servers: enabled ones switched off", off == ["-c", "mcp_servers.browser.enabled=false"], off)
-    check("codex MCP servers: unsafe names reported", left_on == ["odd name"], left_on)
-    off, left_on = council.codex_mcp_off([sys.executable, "-c", "import sys; sys.exit(1)"], Path(tmp))
-    check("codex MCP servers: a failed listing is reported", off == [] and left_on and "could not list" in left_on[0], left_on)
+    try:
+        council.codex_mcp_off([sys.executable, "-c", "import sys; sys.exit(1)"], Path(tmp))
+        check("codex MCP servers: a failed listing stops Codex", False)
+    except council.CouncilError as error:
+        check("codex MCP servers: a failed listing stops Codex", "cannot list" in str(error), error)
 
 # Each CLI's JSON: the answer and its usage.
 answer, records = council.decode_stdout("json", '{"type":"result","result":"VERDICT: APPROVE"}')
@@ -382,6 +395,11 @@ uninstalled = council.target_line({"target": 9, "round": 1, "results": [
     {"label": "B", "status": "missing", "score": None, "verdict": None},
 ]})
 check("target: a member that never ran is not met", uninstalled.startswith("Target 9/10 not met") and "B (" in uninstalled, uninstalled)
+carried = council.target_line({"target": 8, "round": 3, "head": "b" * 40, "results": [
+    {"label": "A", "status": "ok", "score": 9, "verdict": "APPROVE"},
+], "skipped": [{"label": "S", "score": None, "verdict": "APPROVE", "round": 1, "head": "a" * 40}]})
+check("target: a skipped approval shows its score and commit",
+      "S (no score in round 1, on aaaaaaaaaaaa)" in carried and "earlier commit" in carried, carried)
 none_but = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\nNone of these block merge, but:\n")
 check("parse: 'None of these...' is not 'no findings'", not none_but["no_findings"], none_but)
 check("parse: link claim is clean", linked["findings"][0]["claim"] == "One.", linked["findings"][0])
@@ -510,11 +528,11 @@ with tempfile.TemporaryDirectory() as tmp:
         "import json, sys\n"
         "from pathlib import Path\n"
         f"state = Path({str(flaky_state)!r})\n"
+        "Path(sys.argv[1]).write_text(json.dumps({'totalPremiumRequestCost': 1,\n"
+        "    'modelMetrics': {'m': {'usage': {'inputTokens': 2000, 'outputTokens': 30}}}}))\n"
         "if not state.exists():\n"
         "    state.write_text('1')\n"
         "    sys.exit('flaky: first run fails')\n"
-        "Path(sys.argv[1]).write_text(json.dumps({'totalPremiumRequestCost': 1,\n"
-        "    'modelMetrics': {'m': {'usage': {'inputTokens': 2000, 'outputTokens': 30}}}}))\n"
         "print('VERDICT: APPROVE\\nSCORE: 10/10\\nFINDINGS: none')\n",
         encoding="utf-8",
     )
@@ -701,7 +719,9 @@ effort = "low"
     round7 = {r["key"]: r for r in json.loads((out / "round-7" / "results.json").read_text(encoding="utf-8"))["results"]}
     check("--retry-failed reruns only the failed member", code == 0 and "round 7: Flaky" in stdout, (stdout, stderr))
     check("--retry-failed fills the same round", sorted(round7) == ["approver", "flaky", "good"] and round7["flaky"]["status"] == "ok", round7)
-    check("usage file is read", round7["flaky"]["usage"] == {"input_tokens": 2000, "output_tokens": 30, "premium_requests": 1}, round7["flaky"])
+    check("usage file is read, and a retry adds to the failed attempt's",
+          round7["flaky"]["usage"] == {"input_tokens": 4000, "output_tokens": 60, "premium_requests": 2}
+          and round7["flaky"]["attempts"] == 2, round7["flaky"])
     scores = (out / "scores.md").read_text(encoding="utf-8")
     check("scores.md sums usage", "## Usage" in scores and "| Approver (m) | 1 | 1,000 | 50 | $0.50 |" in scores, scores)
     code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
@@ -719,6 +739,12 @@ effort = "low"
     check("a higher target reruns an approver below it", (out / "round-9" / "results.json").is_file())
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--skip-approved", "--round", "2")
     check("--skip-approved with --round is an error", code == 1 and "drop --round" in stderr, stderr)
+    corrupt = out / "round-99"
+    corrupt.mkdir()
+    (corrupt / "results.json").write_text("{trunc", encoding="utf-8")
+    code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
+    check("a corrupt results.json is a clear error", code == 1 and "cannot read" in stderr, stderr)
+    council.shutil.rmtree(corrupt)
     run_main("run", "--out", str(out), "--config", str(config), "--members", "envy")
     envy = json.loads((out / "round-10" / "results.json").read_text(encoding="utf-8"))["results"][0]
     check("member env reaches the CLI", envy["score"] == 10, envy)

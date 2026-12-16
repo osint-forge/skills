@@ -13,13 +13,15 @@
 #   usage     optional: how to read token usage and cost from that JSON; one of
 #             claude, codex, antigravity, cursor, opencode, or copilot (read from {usage})
 #   args      argument template; placeholders are {model}, {effort}, {launcher},
-#             {prompt_file}, {inputs}, {cwd}, {final} and {usage}
+#             {prompt_file}, {inputs}, {cwd}, {final}, {usage} and {settings}
 #   effort    maps every --effort level (low, medium, high, xhigh, max) to the text
 #             that replaces {effort}. A CLI without a level maps it to the nearest one
 #             it has, written out here so the choice is visible. Omit the table (and
 #             {effort}) when the model has no reasoning setting.
 #   env       optional environment variables for this member's process
-#   mcp_off   "codex": before running, turn off each MCP server `codex mcp list` reports
+#   settings  optional text the script writes to a file for {settings} (a CLI's settings)
+#   mcp_off   "codex": before running, turn off each MCP server `codex mcp list` reports;
+#             the member does not run when that fails
 #   timeout   optional default seconds for this member; --timeout overrides it
 #
 # Read-only mode is per CLI. The script also runs every member in a throwaway
@@ -106,10 +108,12 @@ usage = "antigravity"
 # No read-only mode in print mode (--mode plan waits for approval), and a user setting of
 # toolPermission = "always-proceed" lets it run commands, write files and call MCP tools.
 # --settings adds deny rules for this run only; deny rules win over that setting.
+# The script writes `settings` to a file and passes its path as {settings}.
+settings = '{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)","mcp(*)"]}}'
 args = [
   "--model", "{model}{effort}",
   "--sandbox",
-  "--settings", '{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)","mcp(*)"]}}',
+  "--settings", "{settings}",
   "--disable-slash-commands",
   "--output-format", "json",
   "--add-dir", "{inputs}",
