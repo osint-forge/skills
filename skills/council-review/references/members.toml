@@ -70,9 +70,10 @@ prompt = "stdin"
 output = "file"
 stdout = "jsonl"
 usage = "codex"
-# The script switches off each MCP server in your Codex config (mcp_off), and
-# --disable apps drops the remote app connectors: with approval_policy=never Codex would
-# call their tools (a browser, site deploys) without asking.
+# The script switches off each MCP server in your Codex config (mcp_off), --disable apps
+# drops the remote app connectors and --disable plugins drops plugins' MCP servers: with
+# approval_policy=never Codex would call their tools (a browser, site deploys) without
+# asking. A --disable for a feature your Codex lacks is left out, as Codex rejects it.
 mcp_off = "codex"
 # approval_policy=never: exec mode cannot ask, so a denied command fails instead of hanging.
 # --json prints events (with token usage) to stdout; the answer still goes to {final}.

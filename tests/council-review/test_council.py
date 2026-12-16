@@ -240,6 +240,31 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     off = council.codex_mcp_off([sys.executable, str(fake_codex)], Path(tmp))
     check("codex MCP servers: enabled ones switched off, plugins' left out", off == ["-c", "mcp_servers.browser.enabled=false"], off)
+    seen = Path(tmp) / "argv.json"
+    fake_codex.write_text(
+        f"import json, sys\nfrom pathlib import Path\nPath({str(seen)!r}).write_text(json.dumps(sys.argv[1:]))\n"
+        "print('[]')\n",
+        encoding="utf-8",
+    )
+    council._mcp_off.clear()
+    council.codex_mcp_off([sys.executable, str(fake_codex)], Path(tmp), {"apps", "plugins"})
+    listing = json.loads(seen.read_text(encoding="utf-8"))
+    check("codex MCP listing: disables plugins and apps before mcp list",
+          listing == ["--disable", "plugins", "--disable", "apps", "mcp", "list", "--json"], listing)
+    council._mcp_off.clear()
+    council.codex_mcp_off([sys.executable, str(fake_codex)], Path(tmp), {"apps"})
+    listing = json.loads(seen.read_text(encoding="utf-8"))
+    check("codex MCP listing: an older Codex without plugins gets no --disable plugins",
+          listing == ["--disable", "apps", "mcp", "list", "--json"], listing)
+    cmd = ["codex", "exec", "--disable", "apps", "--disable", "plugins", "--model", "m"]
+    check("unknown --disable features are dropped",
+          council.drop_unknown_disables(cmd, {"apps"}) == ["codex", "exec", "--disable", "apps", "--model", "m"]
+          and council.drop_unknown_disables(cmd, None) == cmd)
+    fake_codex.write_text(
+        "print('apps      stable  true')\nprint('plugins   stable  true')\n", encoding="utf-8"
+    )
+    check("codex features are read from features list",
+          council.codex_features([sys.executable, str(fake_codex)], Path(tmp)) == {"apps", "plugins"})
     try:
         council.codex_mcp_off([sys.executable, "-c", "import sys; sys.exit(1)"], Path(tmp))
         check("codex MCP servers: a failed listing stops Codex", False)
