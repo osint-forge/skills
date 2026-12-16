@@ -80,6 +80,7 @@ args = [
   "exec",
   "--json",
   "--disable", "apps",
+  "--disable", "plugins",
   "--model", "{model}",
   "-c", "model_reasoning_effort={effort}",
   "-c", "approval_policy=never",

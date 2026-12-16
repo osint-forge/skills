@@ -329,6 +329,8 @@ def codex_mcp_off(base: list[str], cwd: Path) -> list[str]:
     Codex has no flag that drops the user's MCP servers and still works on Windows, and with
     approval_policy=never it calls their tools without asking (a browser, say). So this
     fails closed: a listing that fails, or a server it cannot switch off, is an error.
+    The member also passes --disable plugins: a plugin's servers are not in config.toml,
+    and an override for one makes Codex reject the config. The listing leaves them out too.
     """
     with _mcp_off_lock:
         if base[-1] in _mcp_off:
@@ -336,7 +338,7 @@ def codex_mcp_off(base: list[str], cwd: Path) -> list[str]:
         servers = None
         for _ in range(2):
             try:
-                servers = json.loads(run_cmd(base + ["mcp", "list", "--json"], cwd, timeout=60))
+                servers = json.loads(run_cmd(base + ["--disable", "plugins", "--disable", "apps", "mcp", "list", "--json"], cwd, timeout=60))
                 break
             except (CouncilError, ValueError):
                 continue

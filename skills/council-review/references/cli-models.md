@@ -91,7 +91,9 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   quotes), the member does not run (status `error`): it fails closed rather than run
   with your servers on. Rename such a server or disable it in your config.
   `--disable apps` drops the remote app connectors (site deploys, account settings) the
-  same way.
+  same way, and `--disable plugins` drops plugins' MCP servers (the ChatGPT app's
+  computer-use and REPL servers on macOS, say). Those are not in `config.toml`, and an
+  `enabled=false` override for one makes Codex reject the config ("invalid transport").
 - `--json` prints events to stdout; the answer still comes from `--output-last-message`
   and the token usage from the `turn.completed` event.
 - Authenticate with `codex login`. Codex applies a project's `.codex/` config only to
