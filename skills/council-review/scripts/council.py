@@ -323,20 +323,59 @@ _mcp_off: dict[str, list[str]] = {}
 _mcp_off_lock = threading.Lock()
 
 
-def codex_mcp_off(base: list[str], cwd: Path) -> list[str]:
+_codex_features: dict[str, set[str] | None] = {}
+
+
+def codex_features(base: list[str], cwd: Path) -> set[str] | None:
+    """The feature names this Codex knows, or None when it cannot list them."""
+    with _mcp_off_lock:
+        if base[-1] not in _codex_features:
+            try:
+                text = run_cmd(base + ["features", "list"], cwd, timeout=60).decode("utf-8", "replace")
+                names = {line.split()[0] for line in text.splitlines() if line.strip()}
+                _codex_features[base[-1]] = names or None
+            except CouncilError:
+                _codex_features[base[-1]] = None
+        return _codex_features[base[-1]]
+
+
+def drop_unknown_disables(command: list[str], known: set[str] | None) -> list[str]:
+    """Remove --disable <feature> for features this Codex lacks: it rejects an unknown one,
+    and a Codex without the feature cannot load what the flag would switch off."""
+    if known is None:
+        return command
+    kept: list[str] = []
+    skip = False
+    for i, arg in enumerate(command):
+        if skip:
+            skip = False
+            continue
+        if arg == "--disable" and i + 1 < len(command) and command[i + 1] not in known:
+            skip = True
+            continue
+        kept.append(arg)
+    return kept
+
+
+def codex_mcp_off(base: list[str], cwd: Path, known: set[str] | None = None) -> list[str]:
     """-c overrides that switch off every MCP server Codex would load.
 
     Codex has no flag that drops the user's MCP servers and still works on Windows, and with
     approval_policy=never it calls their tools without asking (a browser, say). So this
     fails closed: a listing that fails, or a server it cannot switch off, is an error.
+    The member also passes --disable plugins: a plugin's servers are not in config.toml,
+    and an override for one makes Codex reject the config. The listing leaves them out too.
     """
     with _mcp_off_lock:
         if base[-1] in _mcp_off:
             return _mcp_off[base[-1]]
         servers = None
+        listing = drop_unknown_disables(
+            base + ["--disable", "plugins", "--disable", "apps", "mcp", "list", "--json"], known
+        )
         for _ in range(2):
             try:
-                servers = json.loads(run_cmd(base + ["mcp", "list", "--json"], cwd, timeout=60))
+                servers = json.loads(run_cmd(listing, cwd, timeout=60))
                 break
             except (CouncilError, ValueError):
                 continue
@@ -858,12 +897,14 @@ def run_member(
         result["status"], result["error"] = "error", str(error)
         return result
     if member.get("mcp_off") == "codex" and not dry_run:
+        known = codex_features(base, checkout)
         try:
-            off = codex_mcp_off(base, checkout)
+            off = codex_mcp_off(base, checkout, known)
         except CouncilError as error:
             result["status"], result["error"] = "error", str(error)
             return result
         command = command[: len(base) + 1] + off + command[len(base) + 1 :]  # after the subcommand
+        command = drop_unknown_disables(command, known)
     result["command"] = command
     if dry_run:
         result["status"] = "planned"

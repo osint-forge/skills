@@ -158,7 +158,7 @@ Each member runs with its CLI's read-only settings, and none can reach your MCP 
 | Member | Restrictions |
 |---|---|
 | Claude | read-only tools only, no MCP servers |
-| Codex | `--sandbox read-only`; the script switches off each MCP server in your Codex config, and `--disable apps` drops app connectors |
+| Codex | `--sandbox read-only`; the script switches off each MCP server in your Codex config, and `--disable apps` and `--disable plugins` drop app connectors and plugins' servers |
 | Antigravity | deny rules for commands, file writes and edits, and MCP tools, which win over a `toolPermission = "always-proceed"` user setting |
 | OpenCode members | plan agent, with every tool denied except read, grep, glob and list |
 | Cursor | `--mode ask` (no writes or shell); MCP servers stay off |
