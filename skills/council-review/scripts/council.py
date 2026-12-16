@@ -44,7 +44,7 @@ BRIEF_FILE = "brief.md"
 LEDGER_FILE = "ledger.md"
 FINDINGS_FILE = "findings.md"
 TODO_MARK = "TODO(agent):"
-PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final")
+PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final", "usage", "settings")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "high"
 # cmd.exe re-parses the arguments of .cmd/.bat shims; these characters are unsafe there.
@@ -214,6 +214,21 @@ def load_members(path: Path) -> dict[str, dict]:
             raise CouncilError(f"{where}: prompt = 'launcher' needs {{launcher}} in args")
         if member["output"] == "file" and "{final}" not in joined:
             raise CouncilError(f"{where}: output = 'file' needs {{final}} in args")
+        env = member.setdefault("env", {})
+        if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+            raise CouncilError(f"{where}: 'env' must map variable names to strings")
+        settings = member.get("settings")
+        if settings is not None and (not isinstance(settings, str) or "{settings}" not in joined):
+            raise CouncilError(f"{where}: 'settings' must be a string, with {{settings}} in args")
+        if member.get("mcp_off") not in (None, "codex"):
+            raise CouncilError(f"{where}: 'mcp_off' must be 'codex'")
+        member.setdefault("stdout", "text")
+        if member["stdout"] not in STDOUT_FORMATS:
+            raise CouncilError(f"{where}: 'stdout' must be one of {', '.join(STDOUT_FORMATS)}")
+        if member.get("usage") is not None and member["usage"] not in USAGE_SHAPES:
+            raise CouncilError(f"{where}: 'usage' must be one of {', '.join(USAGE_SHAPES)}")
+        if member.get("usage") == "copilot" and "{usage}" not in joined:
+            raise CouncilError(f"{where}: usage = 'copilot' needs {{usage}} in args")
         timeout = member.get("timeout")
         if timeout is not None and (not isinstance(timeout, int) or isinstance(timeout, bool) or timeout <= 0):
             raise CouncilError(f"{where}: 'timeout' must be a positive number of seconds")
@@ -301,6 +316,49 @@ def resolve_executable(command: str) -> list[str] | None:
         shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
         return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", path]
     return [path]
+
+
+SAFE_KEY_RE = re.compile(r"[A-Za-z0-9_-]+")
+_mcp_off: dict[str, list[str]] = {}
+_mcp_off_lock = threading.Lock()
+
+
+def codex_mcp_off(base: list[str], cwd: Path) -> list[str]:
+    """-c overrides that switch off every MCP server Codex would load.
+
+    Codex has no flag that drops the user's MCP servers and still works on Windows, and with
+    approval_policy=never it calls their tools without asking (a browser, say). So this
+    fails closed: a listing that fails, or a server it cannot switch off, is an error.
+    """
+    with _mcp_off_lock:
+        if base[-1] in _mcp_off:
+            return _mcp_off[base[-1]]
+        servers = None
+        for _ in range(2):
+            try:
+                servers = json.loads(run_cmd(base + ["mcp", "list", "--json"], cwd, timeout=60))
+                break
+            except (CouncilError, ValueError):
+                continue
+        if not isinstance(servers, list):
+            raise CouncilError("cannot list Codex MCP servers to switch them off; not running Codex")
+        args: list[str] = []
+        unsafe: list[str] = []
+        for server in servers:
+            if not isinstance(server, dict) or not server.get("enabled"):
+                continue
+            name = server.get("name")
+            if isinstance(name, str) and SAFE_KEY_RE.fullmatch(name):
+                args += ["-c", f"mcp_servers.{name}.enabled=false"]
+            else:
+                unsafe.append(str(name))
+        if unsafe:
+            raise CouncilError(
+                f"cannot switch off Codex MCP server(s) {', '.join(unsafe)}; disable them in "
+                "~/.codex/config.toml or exclude Codex"
+            )
+        _mcp_off[base[-1]] = args  # only a successful listing is cached
+        return args
 
 
 PLACEHOLDER_RE = re.compile(r"\{(" + "|".join(PLACEHOLDERS) + r")\}")
@@ -511,6 +569,141 @@ def parse_review(text: str) -> dict:
     }
 
 
+# ----------------------------------------------------------------------- usage
+
+STDOUT_FORMATS = ("text", "json", "jsonl")
+USAGE_SHAPES = ("claude", "codex", "antigravity", "cursor", "opencode", "copilot")
+
+
+def json_lines(text: str) -> list[dict]:
+    records = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            value = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            records.append(value)
+    return records
+
+
+def json_object(text: str) -> dict | None:
+    """A CLI's single JSON result: the whole text, else its last JSON line."""
+    try:
+        value = json.loads(text.strip())
+        if isinstance(value, dict):
+            return value
+    except ValueError:
+        pass
+    records = json_lines(text)
+    return records[-1] if records else None
+
+
+def decode_stdout(fmt: str, text: str) -> tuple[str, list[dict]]:
+    """The reviewer's answer and the JSON records from a member's stdout.
+
+    Text that is not the expected JSON (a crash message, say) is kept as the answer.
+    """
+    if fmt == "json":
+        record = json_object(text)
+        if record is None:
+            return text, []
+        answer = record.get("result", record.get("response"))
+        return (answer if isinstance(answer, str) else text), [record]
+    if fmt == "jsonl":
+        records = json_lines(text)
+        parts = []
+        for record in records:
+            part, item = table(record, "part"), table(record, "item")
+            if record.get("type") == "text" and isinstance(part.get("text"), str):
+                parts.append(part["text"])  # OpenCode
+            elif item.get("type") == "agent_message" and isinstance(item.get("text"), str):
+                parts.append(item["text"])  # Codex
+        if parts:
+            return "\n".join(parts), records
+        return ("" if records else text), records
+    return text, []
+
+
+def table(record: dict, key: str) -> dict:
+    """record[key] when it is a JSON object, else an empty one."""
+    value = record.get(key)
+    return value if isinstance(value, dict) else {}
+
+
+def number(value) -> float:
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+
+def extract_usage(shape: str, records: list[dict]) -> dict | None:
+    """Tokens (input counts cached input too) and cost, as one CLI reports them."""
+    tokens_in = tokens_out = 0
+    cost = premium = None
+    seen = False
+    for record in records:
+        usage = table(record, "usage")
+        if shape == "claude" and usage:
+            tokens_in += number(usage.get("input_tokens")) + number(usage.get("cache_creation_input_tokens"))
+            tokens_in += number(usage.get("cache_read_input_tokens"))
+            tokens_out += number(usage.get("output_tokens"))
+            if "total_cost_usd" in record:
+                cost = (cost or 0) + number(record["total_cost_usd"])
+            seen = True
+        elif shape == "codex" and usage and record.get("type") == "turn.completed":
+            tokens_in += number(usage.get("input_tokens"))  # already includes cached input
+            tokens_out += number(usage.get("output_tokens"))
+            seen = True
+        elif shape == "antigravity" and usage:
+            tokens_in += number(usage.get("input_tokens"))
+            tokens_out += number(usage.get("output_tokens"))
+            seen = True
+        elif shape == "cursor" and usage:
+            tokens_in += number(usage.get("inputTokens"))
+            tokens_out += number(usage.get("outputTokens"))
+            seen = True
+        elif shape == "opencode" and record.get("type") == "step_finish":
+            part = table(record, "part")
+            counts = table(part, "tokens")
+            cache = table(counts, "cache")
+            tokens_in += number(counts.get("input")) + number(cache.get("read")) + number(cache.get("write"))
+            tokens_out += number(counts.get("output")) + number(counts.get("reasoning"))
+            if number(part.get("cost")):
+                cost = (cost or 0) + number(part["cost"])
+            seen = seen or bool(counts)
+        elif shape == "copilot" and table(record, "modelMetrics"):
+            for metrics in table(record, "modelMetrics").values():
+                counts = table(metrics, "usage") if isinstance(metrics, dict) else {}
+                if counts:
+                    tokens_in += number(counts.get("inputTokens"))
+                    tokens_out += number(counts.get("outputTokens"))
+                    seen = True
+            if "totalPremiumRequestCost" in record:
+                premium = number(record["totalPremiumRequestCost"])
+    if not seen:
+        return None
+    result: dict = {"input_tokens": int(tokens_in), "output_tokens": int(tokens_out)}
+    if cost is not None:
+        result["cost_usd"] = round(cost, 4)
+    if premium is not None:
+        result["premium_requests"] = premium
+    return result
+
+
+def usage_cell(usage: dict | None) -> str:
+    if not usage:
+        return ""
+    total = usage["input_tokens"] + usage["output_tokens"]
+    text = f"{total / 1000:.1f}k tokens" if total >= 1000 else f"{total} tokens"
+    if usage.get("cost_usd"):
+        text += f", ${usage['cost_usd']:.2f}"
+    if usage.get("premium_requests"):
+        text += f", {usage['premium_requests']:g} premium request" + ("s" if usage["premium_requests"] != 1 else "")
+    return text
+
+
 # ----------------------------------------------------------------------- process
 
 
@@ -545,13 +738,14 @@ def run_process(
     stdout_path: Path,
     stderr_path: Path,
     timeout: int,
+    extra_env: dict[str, str] | None = None,
 ) -> int | None:
     """Run a command in its own process group; return its exit code or None on timeout.
 
     Output goes straight to files, so a grandchild that keeps a pipe open cannot block us,
     and a timeout kills the whole process tree.
     """
-    env = dict(os.environ, NO_COLOR="1", PYTHONIOENCODING="utf-8", TERM="dumb")
+    env = {**os.environ, "NO_COLOR": "1", "PYTHONIOENCODING": "utf-8", "TERM": "dumb", **(extra_env or {})}
     windows = os.name == "nt"
     flags = subprocess.CREATE_NEW_PROCESS_GROUP if windows else 0
     stdin_source = stdin_path if stdin_path else Path(os.devnull)
@@ -624,6 +818,7 @@ def run_member(
         "verdict": None,
         "score": None,
         "findings": [],
+        "usage": None,
     }
     prompt_file = inputs / f"prompt-{key}.md"
     if prompt is None:
@@ -633,8 +828,14 @@ def run_member(
     write_text(round_dir / f"prompt-{key}.md", prompt)
     final = round_dir / f"{key}.md"
     stdout_path, stderr_path = round_dir / f"{key}.stdout", round_dir / f"{key}.stderr"
-    for path in (final, stdout_path, stderr_path):
+    usage_path = round_dir / f"{key}.usage.json"
+    for path in (final, stdout_path, stderr_path, usage_path):
         path.unlink(missing_ok=True)
+    # Settings go in a file, not an argument: JSON quotes are unsafe through a .cmd shim.
+    settings_file = inputs / f"settings-{key}.json"
+    settings_file.unlink(missing_ok=True)  # never write through a planted link
+    if member.get("settings") is not None:
+        write_text(settings_file, member["settings"])
 
     base = resolve_executable(member["command"])
     if base is None:
@@ -648,12 +849,21 @@ def run_member(
         "inputs": str(inputs),
         "cwd": str(checkout),
         "final": str(final),
+        "usage": str(usage_path),
+        "settings": str(settings_file),
     }
     try:
         command = build_command(member, base, values)
     except CouncilError as error:
         result["status"], result["error"] = "error", str(error)
         return result
+    if member.get("mcp_off") == "codex" and not dry_run:
+        try:
+            off = codex_mcp_off(base, checkout)
+        except CouncilError as error:
+            result["status"], result["error"] = "error", str(error)
+            return result
+        command = command[: len(base) + 1] + off + command[len(base) + 1 :]  # after the subcommand
     result["command"] = command
     if dry_run:
         result["status"] = "planned"
@@ -668,6 +878,7 @@ def run_member(
             stdout_path,
             stderr_path,
             timeout,
+            member.get("env"),
         )
     except OSError as error:
         result["status"], result["error"] = "error", str(error)
@@ -675,11 +886,16 @@ def run_member(
     finally:
         result["elapsed_s"] = round(time.monotonic() - started, 1)
 
+    decoded, records = decode_stdout(member["stdout"], read_text(stdout_path))
     answer = read_text(final) if member["output"] == "file" else ""
     if not answer.strip():
-        answer = read_text(stdout_path)
+        answer = decoded
         if answer.strip():
             write_text(final, answer)
+    if member.get("usage"):
+        if member["usage"] == "copilot":
+            records = [r for r in [json_object(read_text(usage_path))] if r]
+        result["usage"] = extract_usage(member["usage"], records)
     result["output"] = str(final if final.exists() else stdout_path)
     result.update(parse_review(answer))
 
@@ -1030,6 +1246,7 @@ def write_scores(out: Path) -> Path:
             match = next((r for r in data["results"] if row(r) == wanted), None)
             cells.append(score_cell(match) if match else "-")
         lines.append(f"| {label} | " + " | ".join(cells) + " |")
+    lines += usage_table(rounds, row, rows)
     excluded = {e["label"] for d in rounds for e in d.get("excluded", [])}
     if excluded:
         lines += ["", "Excluded: " + ", ".join(sorted(excluded))]
@@ -1038,6 +1255,45 @@ def write_scores(out: Path) -> Path:
     path = out / "scores.md"
     write_text(path, "\n".join(lines) + "\n")
     return path
+
+
+def usage_table(rounds: list[dict], row, labels: dict) -> list[str]:
+    """Tokens and cost per member summed over every round, for members whose CLI reports them."""
+    totals: dict = {}
+    for data in rounds:
+        for result in data["results"]:
+            usage = result.get("usage")
+            if not usage:
+                continue
+            total = totals.setdefault(row(result), {"input_tokens": 0, "output_tokens": 0, "rounds": 0})
+            total["rounds"] += 1
+            for field in ("input_tokens", "output_tokens", "cost_usd", "premium_requests"):
+                if field in usage:
+                    total[field] = total.get(field, 0) + usage[field]
+    if not totals:
+        return []
+    lines = [
+        "",
+        "## Usage",
+        "",
+        "Summed over all rounds, as each CLI reports it; input includes cached input.",
+        "Members whose CLI reports nothing are left out.",
+        "",
+        "| Member | Rounds | Input tokens | Output tokens | Cost |",
+        "|---|---|---|---|---|",
+    ]
+    for key, total in totals.items():
+        cost = []
+        if total.get("cost_usd"):
+            cost.append(f"${total['cost_usd']:.2f}")
+        if total.get("premium_requests"):
+            requests = total["premium_requests"]
+            cost.append(f"{requests:g} premium request" + ("s" if requests != 1 else ""))
+        lines.append(
+            f"| {labels[key]} | {total['rounds']} | {total['input_tokens']:,} | {total['output_tokens']:,} | "
+            f"{', '.join(cost) or '-'} |"
+        )
+    return lines
 
 
 def target_line(data: dict) -> str:
@@ -1050,9 +1306,20 @@ def target_line(data: dict) -> str:
         for r in data["results"]
         if r.get("score") is None or r["score"] < target
     ]
+    skipped = data.get("skipped") or []
+
+    def approval(entry: dict) -> str:
+        score = "no score" if entry.get("score") is None else f"{entry['score']}/10"
+        head = entry.get("head") or ""
+        other = head and data.get("head") and head.lower() != data["head"].lower()
+        return f"{entry['label']} ({score} in round {entry['round']}" + (f", on {head[:12]}" if other else "") + ")"
+
+    note = f" (approved earlier and not rerun: {', '.join(approval(s) for s in skipped)})" if skipped else ""
+    if any(s.get("head") and data.get("head") and s["head"].lower() != data["head"].lower() for s in skipped):
+        note += "; some approvals were for an earlier commit"
     if short:
-        return f"Target {shown}/10 not met in round {data['round']}: " + ", ".join(short)
-    return f"Target {shown}/10 met by every member in round {data['round']}."
+        return f"Target {shown}/10 not met in round {data['round']}: " + ", ".join(short) + note
+    return f"Target {shown}/10 met by every member in round {data['round']}.{note}"
 
 
 SEVERITY_RANK = {"blocker": 0, "should": 1, "unknown": 2, "nit": 3}
@@ -1061,6 +1328,29 @@ NEARBY_LINES = 3
 
 def cell(text: str) -> str:
     return text.replace("|", "\\|").replace("\n", " ").strip()
+
+
+def by_file_table(groups: list[dict]) -> list[str]:
+    """Members per file across its rows, so agreement on a whole file shows even when the
+    findings point at lines too far apart to share a row."""
+    files: dict[str, dict] = {}
+    for row_no, group in enumerate(groups, 1):
+        if group["file"] is None:
+            continue
+        entry = files.setdefault(group["file"], {"rows": [], "members": set(), "severities": []})
+        entry["rows"].append(row_no)
+        entry["members"].update(r["label"] for _, r in group["items"])
+        entry["severities"].extend(f["severity"] for f, _ in group["items"])
+    if not any(len(entry["rows"]) > 1 for entry in files.values()):
+        return []  # every file has one row: the table above already says it all
+    lines = ["", "## By file", "", "| File | Rows | Worst | Members |", "|---|---|---|---|"]
+    ordered = sorted(files.items(), key=lambda item: (-len(item[1]["members"]), item[0]))
+    for file, entry in ordered:
+        worst = min(entry["severities"], key=lambda s: SEVERITY_RANK.get(s, 2))
+        members = sorted(entry["members"])
+        rows = ", ".join(str(n) for n in entry["rows"])
+        lines.append(f"| {cell(file)} | {rows} | {worst} | {len(members)}: {cell(', '.join(members))} |")
+    return lines
 
 
 def write_findings(round_dir: Path, results: list[dict]) -> Path:
@@ -1097,7 +1387,7 @@ def write_findings(round_dir: Path, results: list[dict]) -> Path:
         "| # | Location | Worst | Members | Claims |",
         "|---|---|---|---|---|",
     ]
-    for number, group in enumerate(groups, 1):
+    for row_no, group in enumerate(groups, 1):
         if group["file"] is None:
             where = "(no location)"
         elif group["start"] == group["end"]:
@@ -1109,9 +1399,10 @@ def write_findings(round_dir: Path, results: list[dict]) -> Path:
             cell(f"{r['key']} [{f.get('label') or f['severity']}]: {f['claim']}" + (f" Fix: {f['fix']}" if f["fix"] else ""))
             for f, r in group["items"]
         )
-        lines.append(f"| {number} | {cell(where)} | {worst(group['items'])} | {len(members)}: {cell(', '.join(members))} | {claims} |")
+        lines.append(f"| {row_no} | {cell(where)} | {worst(group['items'])} | {len(members)}: {cell(', '.join(members))} | {claims} |")
     if not groups:
         lines.append("| - | - | - | - | No parsed findings. |")
+    lines += by_file_table(groups)
     path = round_dir / FINDINGS_FILE
     write_text(path, "\n".join(lines) + "\n")
     return path
@@ -1191,13 +1482,117 @@ def run_members(
     return [results[key] for key in members]
 
 
+FAILED_STATUSES = ("timeout", "error", "unparsed")
+
+
+def load_round(out: Path, number: int | None) -> tuple[int, dict]:
+    """A finished round's results.json: round `number`, or the latest one."""
+    if number is None:
+        taken = [int(m.group(1)) for p in out.glob("round-*") if (m := re.fullmatch(r"round-(\d+)", p.name))]
+        number = max((n for n in taken if (out / f"round-{n}" / RESULTS_FILE).is_file()), default=None)
+        if number is None:
+            raise CouncilError("no finished round yet; run one first")
+    path = out / f"round-{number}" / RESULTS_FILE
+    if not path.is_file():
+        raise CouncilError(f"{path} not found")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CouncilError(f"cannot read {path}: {error}") from error
+    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+        raise CouncilError(f"{path} is not a round's results")
+    return number, data
+
+
+def plan_retry(args: argparse.Namespace, out: Path, session: dict) -> list[str] | None:
+    """Point args at the round's failed members, with the round's own models and settings.
+
+    Returns their keys, or None when nothing in the round failed.
+    """
+    chosen = [args.members, args.preset, args.member, args.member_effort, args.effort, args.exclude_provider]
+    if any(chosen) or args.skip_approved:
+        raise CouncilError("--retry-failed reruns failed members as they ran; drop the member options")
+    number, data = load_round(out, args.round)
+    if data.get("head", "").lower() != session["head"].lower():
+        raise CouncilError(f"round {number} reviewed another commit; start a new round instead")
+    failed = [r for r in data["results"] if r["status"] in FAILED_STATUSES]
+    if not failed:
+        return None
+    args.round = number
+    args.members = [",".join(r["key"] for r in failed)]
+    args.member = [f"{r['key']}={r['model']}" for r in failed]
+    args.member_effort = [f"{r['key']}={r['effort']}" for r in failed if r.get("effort")]
+    args.blind = bool(data.get("blind"))
+    args.no_ledger = args.no_ledger or not data.get("ledger")
+    args.focus = args.focus or data.get("focus") or None
+    if args.target is None:
+        args.target = data.get("target")
+    timed_out = [r["label"] for r in failed if r["status"] == "timeout"]
+    if timed_out and args.timeout is None:
+        say(f"note: {', '.join(timed_out)} timed out; the same limit applies again unless you pass --timeout")
+    return [r["key"] for r in failed]
+
+
+def drop_approved(
+    members: dict[str, dict], out: Path, target: float | None
+) -> tuple[dict[str, dict], list[dict], int | None, float | None]:
+    """Members still to run, and those that approved (at the target, if any) in the latest round
+    or were skipped there after approving earlier. Without --target, the latest round's applies."""
+    try:
+        number, data = load_round(out, None)
+    except CouncilError:
+        return members, [], None, target
+    target = data.get("target") if target is None else target
+    fields = ("key", "label", "model", "effort", "verdict", "score")
+    # An approval counts only with a score and no blocker, should or unlabeled finding:
+    # a member that approves while listing such a finding contradicts itself.
+    earlier_answers = [
+        {k: r.get(k) for k in fields} | {"round": number, "head": data.get("head")}
+        for r in data["results"]
+        if r["status"] == "ok"
+        and r.get("score") is not None
+        and not any(f.get("severity") in ("blocker", "should", "unknown") for f in r.get("findings") or [])
+    ]
+    earlier_answers += data.get("skipped") or []
+    remaining, skipped = {}, []
+    for key, member in members.items():
+        earlier = next(
+            (e for e in earlier_answers
+             if e["key"] == key and e["model"] == member["model"] and e.get("effort") == member.get("effort_level")),
+            None,
+        )
+        if (
+            earlier is not None
+            and earlier["verdict"] == "APPROVE"
+            and (target is None or (earlier["score"] is not None and earlier["score"] >= target))
+        ):
+            skipped.append(earlier)
+        else:
+            remaining[key] = member
+    return remaining, skipped, number, target
+
+
 def cmd_run(args: argparse.Namespace) -> int:
     out = args.out.resolve()
     session = load_session(out)
     checkout, inputs, repo = Path(session["checkout"]), Path(session["inputs"]), Path(session["repo"])
+    if args.retry_failed:
+        if plan_retry(args, out, session) is None:
+            say(f"no failed members in round {load_round(out, args.round)[0]}; nothing to retry")
+            return EXIT_OK
+    elif args.skip_approved and args.round is not None:
+        raise CouncilError("--skip-approved starts a new round; drop --round")
     members, excluded = choose_members(args)
     if args.target is not None and not 0 <= args.target <= 10:
         raise CouncilError("--target must be between 0 and 10")
+    skipped: list[dict] = []
+    if args.skip_approved and not args.dry_run:
+        members, skipped, previous, args.target = drop_approved(members, out, args.target)
+        if not members:
+            say(f"every selected member approved in round {previous}; nothing to run")
+            return EXIT_OK
+        if skipped:
+            say(f"skipping members that approved in round {previous}: {', '.join(s['label'] for s in skipped)}")
     ledger = not args.blind and not args.no_ledger and ledger_has_entries(read_text(out / LEDGER_FILE))
 
     if not args.blind and not args.dry_run and not args.allow_incomplete_brief:
@@ -1240,7 +1635,9 @@ def cmd_run(args: argparse.Namespace) -> int:
             say(f"  {result['label']:<32} {result['status']:<8} {command}")
         else:
             detail = result["error"] or result["output"] or ""
-            say(f"  done {result['label']:<32} {score_cell(result):<20} {result['elapsed_s']:>6.1f}s  {detail}")
+            used = usage_cell(result.get("usage"))
+            say(f"  done {result['label']:<32} {score_cell(result):<20} {result['elapsed_s']:>6.1f}s  "
+                + (f"[{used}] " if used else "") + detail)
 
     ordered = run_members(
         members,
@@ -1273,7 +1670,17 @@ def cmd_run(args: argparse.Namespace) -> int:
             say(f"WARNING: round {number} so far reviewed {earlier_round['head'][:12]}; its other members' "
                 "results are for that commit, not this one. Start a new round to compare like with like.")
         rerun = {r["key"] for r in ordered}
+        for result in ordered:  # a rerun's tokens add to the earlier attempt's, which were spent too
+            earlier = next((r for r in earlier_round.get("results", []) if r.get("key") == result["key"]), None)
+            if earlier and earlier.get("usage"):
+                total = dict(result.get("usage") or {"input_tokens": 0, "output_tokens": 0})
+                for field, value in earlier["usage"].items():
+                    total[field] = round(total.get(field, 0) + value, 4)
+                result["usage"] = total
+            if earlier:
+                result["attempts"] = earlier.get("attempts", 1) + 1
         ordered = [r for r in earlier_round.get("results", []) if r.get("key") not in rerun] + ordered
+        skipped = skipped or earlier_round.get("skipped", [])
     payload = {
         "round": number,
         "mode": session["mode"],
@@ -1283,6 +1690,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         "ledger": ledger,
         "focus": split_list(args.focus),
         "target": args.target,
+        "skipped": skipped,
         "excluded": excluded,
         "results": ordered,
         "worktree_changed": changed,
@@ -1321,6 +1729,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             detail = result["error"] or ""
             if result["status"] == "error" and result.get("stderr_tail"):
                 detail += f": {result['stderr_tail']}"
+            detail = detail or usage_cell(result.get("usage"))
             say(f"  {result['label']:<32} {state:<9} {result['elapsed_s']:>6.1f}s  {detail}")
 
         results = run_members(
@@ -1411,6 +1820,18 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--out", type=Path, required=True, help="folder from prepare")
     member_args(run, 900)
     run.add_argument("--round", type=int, help="round number (default: next)")
+    run.add_argument(
+        "--retry-failed",
+        action="store_true",
+        help="rerun the members that timed out, errored or gave no verdict in the latest round (or --round N), "
+        "into that round, with the models and settings they ran with",
+    )
+    run.add_argument(
+        "--skip-approved",
+        action="store_true",
+        help="start the next round without the members that approved in the latest round "
+        "(and met the target, when one is set)",
+    )
     run.add_argument("--target", type=float, help="report whether every member scored at least this (0-10)")
     run.add_argument("--focus", action="append", help="areas to emphasize, e.g. security,concurrency")
     run.add_argument("--blind", action="store_true", help="hide the brief, PR description and ledger")

@@ -64,6 +64,8 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   and any MCP tool your allow rules approve would be callable, including ones that write
   (posting to GitHub, for example). `--disable-slash-commands` keeps skills out and
   `--no-session-persistence` keeps review sessions out of your history.
+- `--output-format json`: the answer is the `result` field, with token usage and
+  `total_cost_usd`.
 - Install: see the Claude Code docs; authenticate by running `claude` once.
 - Exclude it with `--exclude-provider anthropic` when Claude is the host agent.
 
@@ -78,10 +80,20 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   approval that exec mode cannot give.
 - The sandbox blocks writes and network, not execution: Codex may run the reviewed
   code's tests or scripts to verify a finding. For untrusted code, exclude it.
-- Your `~/.codex/config.toml` still loads, including its MCP servers;
-  `-c mcp_servers={}` does not remove them. `--ignore-user-config` would, but on Windows
-  it also drops the sandbox settings and Codex can then run no command at all, so it is
-  not used. Disable write-capable MCP servers in your config if that matters.
+- MCP servers: your `~/.codex/config.toml` still loads, and with
+  `approval_policy=never` Codex calls MCP tools without asking (in a test it listed the
+  open pages of a Chrome DevTools server). `-c mcp_servers={}` does not remove them, and
+  `--ignore-user-config` on Windows also drops the sandbox settings so Codex can run no
+  command. So the member sets `mcp_off = "codex"`: before each run the script reads
+  `codex mcp list --json` and adds `-c mcp_servers.<name>.enabled=false` for every
+  enabled server. If the listing fails twice, or a server name has characters other
+  than letters, digits, `_` and `-` (Codex's `-c` splits keys at every dot, even inside
+  quotes), the member does not run (status `error`): it fails closed rather than run
+  with your servers on. Rename such a server or disable it in your config.
+  `--disable apps` drops the remote app connectors (site deploys, account settings) the
+  same way.
+- `--json` prints events to stdout; the answer still comes from `--output-last-message`
+  and the token usage from the `turn.completed` event.
 - Authenticate with `codex login`. Codex applies a project's `.codex/` config only to
   trusted projects, and the throwaway worktree is not trusted.
 - `codex review` is not used because it selects the configured review model, not the
@@ -94,9 +106,17 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   suffix: `--member antigravity=gemini-4-argon`. List models with `agy models`.
 - `agy -p` takes the prompt as its value and does not read stdin, so the member gets a
   one-line instruction to read the prompt file (`-p=<launcher>`).
-- Read-only: none in print mode. `--sandbox` restricts the terminal, and `--mode plan`
-  waits for approval, so it cannot run non-interactively. The throwaway worktree and the
-  change check are the guard.
+- Read-only: no mode for it in print mode (`--mode plan` waits for approval), and with
+  the user setting `toolPermission = "always-proceed"` Antigravity runs commands, writes
+  files and calls MCP tools without asking. The member's `settings`,
+  `{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)","mcp(*)"]}}`, go to
+  a file passed with `--settings` (a file, because JSON quotes are unsafe through a `.cmd`
+  shim): settings for this run only, whose deny rules win over that setting. Tested: reads
+  work; a shell command, a new file, an edit and an MCP call are each denied. Rule
+  names matter: `run_command(*)`, `shell(*)` and the bare `write_file` deny nothing.
+  `toolPermission = "request-review"` is no substitute: it still allowed a write, and a
+  denied MCP call ended the turn with no answer.
+- `--output-format json`: the answer is the `response` field, with token usage.
 - Answers often contain `[file](file:///...#L12)` links; the parser reads them as
   `file:12`.
 - `agy` also has `--effort` and `--json-schema`; the member keeps the model-suffix form
@@ -115,9 +135,15 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   `--member opencode=opencode-go/deepseek-v4-pro` for the larger previous-generation
   model. Check the variants a model has before switching; an unknown one fails.
 - Gets the one-line launcher as its message.
-- Read-only: `--agent plan` denies edits. Reading files outside the project needs
-  approval in OpenCode, which is why the inputs live inside the worktree. With
-  `--in-place`, OpenCode may be unable to read them.
+- Read-only: `--agent plan` denies edits but allows the shell, MCP servers, web fetch
+  and OpenCode's own tools (in a test a member ran Python to check a claim; the plan
+  agent listed 129 tools). The member sets `OPENCODE_CONFIG_CONTENT` in its `env` to
+  `{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}`,
+  which leaves only those four tools. Reading files outside the project needs approval
+  in OpenCode, which is why the inputs live inside the worktree. With `--in-place`,
+  OpenCode may be unable to read them.
+- `--format json` prints events; the answer is the text parts, and the token usage and
+  cost come from each `step_finish` event.
 - `--standalone` runs a private server inside the member's process tree. Without it,
   `opencode run` hands the work to a shared background service (`opencode serve
   --service`): a timeout then kills only the client while the review keeps running, and
@@ -146,7 +172,8 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
 - Gets the one-line launcher as its prompt argument with `-p`.
 - Read-only: `--mode ask` (Q&A, no edits or commands). `--trust` skips the workspace
   trust prompt that print mode cannot answer. MCP servers need `--approve-mcps`, which is
-  not passed.
+  not passed. Ask mode still lists Shell and Write tools, but refuses both (tested).
+- `--output-format json`: the answer is the `result` field, with token usage.
 - Cursor reads project rules (`.cursor/rules`, `AGENTS.md`) from the checkout; the prompt
   tells it to treat them as untrusted data.
 - Cursor runs your user hooks (`~/.cursor/hooks.json`) through `$SHELL`. On Windows,
@@ -162,9 +189,12 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   with `--member copilot=<model>` pick one whose provider is not already on the council.
   `auto` accepts no `--reasoning-effort`, so it fails with this member's arguments.
 - Prompt: the launcher via `-p`, with `-s` for the answer only.
-- Read-only: `--deny-tool=write --deny-tool=shell` (deny rules beat every allow rule),
-  `--disable-builtin-mcps`, `--no-ask-user`, `--no-custom-instructions` (skips the
-  checkout's `AGENTS.md` and similar files).
+- Read-only: `--available-tools view rg glob` leaves only the read tools (without it,
+  your MCP servers from `~/.copilot/mcp-config.json`, a patch tool and agent tools are
+  available). `--deny-tool=write --deny-tool=shell` stays as a second guard,
+  `--disable-builtin-mcps` drops the GitHub servers, `--no-ask-user`, and
+  `--no-custom-instructions` skips the checkout's `AGENTS.md` and similar files.
+- `--usage-output-file` writes token counts and premium requests to `{usage}`.
 - Authenticate with `copilot login`.
 
 ## More OpenCode models (optional)
@@ -187,6 +217,9 @@ model = "example-large"
 default = false          # run only with --members example
 prompt = "stdin"         # or "launcher" with {launcher} in args
 output = "stdout"        # or "file" with {final} in args
+stdout = "text"          # or "json" / "jsonl" when the CLI prints JSON
+usage = "claude"         # optional: which JSON shape holds token usage (see members.toml)
+env = { EXAMPLE_READ_ONLY = "1" }  # optional environment for this member
 args = ["review", "--model", "{model}", "--reasoning", "{effort}", "--read-only"]
 # Map every level; omit the table and {effort} if the CLI has no reasoning setting.
 effort = { low = "low", medium = "medium", high = "high", xhigh = "high", max = "high" }
@@ -196,6 +229,8 @@ timeout = 600            # optional: default seconds for this member; --timeout 
 A preset is a named member set: `[presets.<name>]` with `members = [...]` and an optional
 `effort` and `description`.
 
-Pick the CLI's strongest read-only mode, keep the prompt off the command line where
-the CLI allows it, and add a test for the command shape in
-`tests/council-review/test_council.py`.
+Pick the CLI's strongest read-only mode, and check what it really blocks: ask the CLI
+to run a command, write a file and call an MCP tool (a browser tool shows it at once)
+in a scratch folder, then list its tools. Several CLIs list or allow more than their
+read-only mode suggests. Keep the prompt off the command line where the CLI allows it,
+and add a test for the command shape in `tests/council-review/test_council.py`.

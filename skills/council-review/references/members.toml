@@ -8,13 +8,21 @@
 #   prompt    "stdin": the full prompt is piped to stdin
 #             "launcher": {launcher} is a one-line instruction to read {prompt_file}
 #   output    "stdout": the answer is stdout; "file": the CLI writes {final}
+#   stdout    "text" (default), "json" (one result object: the answer is its "result"
+#             or "response") or "jsonl" (OpenCode or Codex events)
+#   usage     optional: how to read token usage and cost from that JSON; one of
+#             claude, codex, antigravity, cursor, opencode, or copilot (read from {usage})
 #   args      argument template; placeholders are {model}, {effort}, {launcher},
-#             {prompt_file}, {inputs}, {cwd} and {final}
+#             {prompt_file}, {inputs}, {cwd}, {final}, {usage} and {settings}
 #   effort    maps every --effort level (low, medium, high, xhigh, max) to the text
 #             that replaces {effort}. A CLI without a level maps it to the nearest one
 #             it has, written out here so the choice is visible. Omit the table (and
 #             {effort}) when the model has no reasoning setting.
-#   timeout   optional seconds for this member, instead of --timeout
+#   env       optional environment variables for this member's process
+#   settings  optional text the script writes to a file for {settings} (a CLI's settings)
+#   mcp_off   "codex": before running, turn off each MCP server `codex mcp list` reports;
+#             the member does not run when that fails
+#   timeout   optional default seconds for this member; --timeout overrides it
 #
 # Read-only mode is per CLI. The script also runs every member in a throwaway
 # worktree and reports any file it changes, so a write never reaches your checkout.
@@ -32,6 +40,8 @@ model = "opus"
 default = true
 prompt = "stdin"
 output = "stdout"
+stdout = "json"
+usage = "claude"
 # Only read-only tools exist in the session; dontAsk denies anything else.
 # --setting-sources user skips the reviewed repo's .claude settings and hooks;
 # --strict-mcp-config loads no MCP server, so no allow rule can reach an MCP tool.
@@ -41,6 +51,7 @@ args = [
   "--strict-mcp-config",
   "--disable-slash-commands",
   "--no-session-persistence",
+  "--output-format", "json",
   "--model", "{model}",
   "--effort", "{effort}",
   "--tools", "Read,Grep,Glob",
@@ -57,9 +68,18 @@ model = "gpt-6.2-sol"
 default = true
 prompt = "stdin"
 output = "file"
+stdout = "jsonl"
+usage = "codex"
+# The script switches off each MCP server in your Codex config (mcp_off), and
+# --disable apps drops the remote app connectors: with approval_policy=never Codex would
+# call their tools (a browser, site deploys) without asking.
+mcp_off = "codex"
 # approval_policy=never: exec mode cannot ask, so a denied command fails instead of hanging.
+# --json prints events (with token usage) to stdout; the answer still goes to {final}.
 args = [
   "exec",
+  "--json",
+  "--disable", "apps",
   "--model", "{model}",
   "-c", "model_reasoning_effort={effort}",
   "-c", "approval_policy=never",
@@ -83,12 +103,19 @@ default = true
 # agy -p takes the prompt as its value and does not read stdin.
 prompt = "launcher"
 output = "stdout"
-# No read-only mode in print mode: --mode plan waits for approval.
+stdout = "json"
+usage = "antigravity"
+# No read-only mode in print mode (--mode plan waits for approval), and a user setting of
+# toolPermission = "always-proceed" lets it run commands, write files and call MCP tools.
+# --settings adds deny rules for this run only; deny rules win over that setting.
+# The script writes `settings` to a file and passes its path as {settings}.
+settings = '{"permissions":{"deny":["command(*)","write_file(*)","edit_file(*)","mcp(*)"]}}'
 args = [
   "--model", "{model}{effort}",
   "--sandbox",
+  "--settings", "{settings}",
   "--disable-slash-commands",
-  "--output-format", "text",
+  "--output-format", "json",
   "--add-dir", "{inputs}",
   "-p={launcher}",
 ]
@@ -102,9 +129,15 @@ model = "opencode-go/deepseek-v4.1-flash"
 default = true
 prompt = "launcher"
 output = "stdout"
-# The plan agent denies edits. --standalone runs a private server inside the member's
-# process tree, so a timeout stops the work and nothing keeps the worktree open
-# afterwards; --archived keeps review sessions out of the session list.
+stdout = "jsonl"
+usage = "opencode"
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}' }
+# The plan agent denies edits but allows the shell, MCP servers and more (a reviewer
+# ran Python through it); env denies every tool except read, grep, glob and list.
+# --standalone runs a private
+# server inside the member's process tree, so a timeout stops the work and nothing
+# keeps the worktree open afterwards; --archived keeps review sessions out of the
+# session list.
 # OpenCode selects reasoning with a #variant; DeepSeek v4.1 Flash has low, high and max.
 args = [
   "run",
@@ -112,7 +145,7 @@ args = [
   "--archived",
   "--model", "{model}{effort}",
   "--agent", "plan",
-  "--format", "default",
+  "--format", "json",
   "{launcher}",
 ]
 effort = { low = "#low", medium = "#low", high = "#high", xhigh = "#max", max = "#max" }
@@ -130,13 +163,15 @@ model = "composer-2.5"
 default = false
 prompt = "launcher"
 output = "stdout"
+stdout = "json"
+usage = "cursor"
 # --mode ask is Cursor's read-only mode; --trust skips the workspace prompt that print
 # mode cannot answer. MCP servers stay off because --approve-mcps is not passed.
 args = [
   "-p",
   "--mode", "ask",
   "--trust",
-  "--output-format", "text",
+  "--output-format", "json",
   "--model", "{model}",
   "{launcher}",
 ]
@@ -152,12 +187,16 @@ model = "mai-code-2"
 default = false
 prompt = "launcher"
 output = "stdout"
-# Writes and shell commands are denied outright; deny rules win over every allow rule.
+usage = "copilot"
+# --available-tools leaves only the read tools: no shell, edits, agents or MCP servers
+# from your Copilot config. Writes and shell are also denied, in case a tool is renamed.
 args = [
   "-p", "{launcher}",
   "-s",
+  "--usage-output-file", "{usage}",
   "--model", "{model}",
   "--reasoning-effort", "{effort}",
+  "--available-tools", "view", "rg", "glob",
   "--deny-tool=write",
   "--deny-tool=shell",
   "--disable-builtin-mcps",
@@ -175,7 +214,10 @@ model = "opencode-go/kimi-k3.1-pro"
 default = false
 prompt = "launcher"
 output = "stdout"
-args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "default", "{launcher}"]
+stdout = "jsonl"
+usage = "opencode"
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}' }
+args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "json", "{launcher}"]
 # Variants: low, high, max.
 effort = { low = "#low", medium = "#low", high = "#high", xhigh = "#max", max = "#max" }
 
@@ -187,7 +229,10 @@ model = "opencode-go/glm-5.4"
 default = false
 prompt = "launcher"
 output = "stdout"
-args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "default", "{launcher}"]
+stdout = "jsonl"
+usage = "opencode"
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}' }
+args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "json", "{launcher}"]
 # Variants: low, high, max.
 effort = { low = "#low", medium = "#low", high = "#high", xhigh = "#max", max = "#max" }
 
@@ -199,7 +244,10 @@ model = "opencode-go/qwen4-max"
 default = false
 prompt = "launcher"
 output = "stdout"
-args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "default", "{launcher}"]
+stdout = "jsonl"
+usage = "opencode"
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}' }
+args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "json", "{launcher}"]
 # Variants: low, high, xhigh.
 effort = { low = "#low", medium = "#low", high = "#high", xhigh = "#xhigh", max = "#xhigh" }
 
@@ -211,7 +259,10 @@ model = "opencode-go/grok-4.7"
 default = false
 prompt = "launcher"
 output = "stdout"
-args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "default", "{launcher}"]
+stdout = "jsonl"
+usage = "opencode"
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}' }
+args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "json", "{launcher}"]
 # Variants: low, medium, high, xhigh.
 effort = { low = "#low", medium = "#medium", high = "#high", xhigh = "#xhigh", max = "#xhigh" }
 
@@ -223,7 +274,10 @@ model = "opencode-go/minimax-m4"
 default = false
 prompt = "launcher"
 output = "stdout"
-args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "default", "{launcher}"]
+stdout = "jsonl"
+usage = "opencode"
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}' }
+args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "json", "{launcher}"]
 # Variants: low, medium, high, xhigh, max.
 effort = { low = "#low", medium = "#medium", high = "#high", xhigh = "#xhigh", max = "#max" }
 
