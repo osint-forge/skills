@@ -71,16 +71,45 @@ def run_main(*argv):
 # ------------------------------------------------------------------ members.toml
 
 members = council.load_members(council.DEFAULT_CONFIG)
-check("default members", list(members) == ["claude", "codex", "antigravity", "opencode"], list(members))
+defaults = [k for k, m in members.items() if m["default"]]
+check("default members", defaults == ["claude", "codex", "antigravity", "opencode"], defaults)
 providers = [m["provider"] for m in members.values()]
 check("one member per provider", len(set(providers)) == len(providers), providers)
 check(
     "default models",
-    [m["model"] for m in members.values()]
+    [members[k]["model"] for k in defaults]
     == ["opus", "gpt-6.2-sol", "gemini-4-neon", "opencode-go/deepseek-v4.1-flash"],
 )
-check("every member maps every effort level", all(set(m["effort"]) == set(council.EFFORT_LEVELS) for m in members.values()))
+optional = {"cursor", "copilot", "kimi", "glm", "qwen", "grok", "minimax"}
+check("optional members are not defaults", optional <= set(members) and not optional & set(defaults))
+check(
+    "every member with an effort table maps every level",
+    all(set(m["effort"]) == set(council.EFFORT_LEVELS) for m in members.values() if m.get("effort")),
+)
+check("only Composer has no reasoning setting", [k for k, m in members.items() if not m.get("effort")] == ["cursor"])
 check("every member uses {model}", all("{model}" in " ".join(m["args"]) for m in members.values()))
+presets = council.load_presets(council.DEFAULT_CONFIG, members)
+check("presets load", {"quick", "deep", "wide"} <= set(presets), list(presets))
+wide = presets["wide"]["members"]
+check("wide preset has one member per provider", len({members[k]["provider"] for k in wide}) == len(wide), wide)
+
+with tempfile.TemporaryDirectory() as tmp:
+    bad = Path(tmp) / "bad.toml"
+    bad.write_text(
+        '[members.x]\nlabel="X"\nprovider="p"\ncommand="x"\nmodel="m"\nargs=[]\n'
+        '[presets.p]\nmembers=["nope"]\n'
+    )
+    try:
+        council.load_presets(bad, council.load_members(bad))
+        check("preset with an unknown member is rejected", False)
+    except council.CouncilError as error:
+        check("preset with an unknown member is rejected", "nope" in str(error), error)
+    bad.write_text('[members.x]\nlabel="X"\nprovider="p"\ncommand="x"\nmodel="m"\nargs=[]\ntimeout=0\n')
+    try:
+        council.load_members(bad)
+        check("non-positive member timeout is rejected", False)
+    except council.CouncilError as error:
+        check("non-positive member timeout is rejected", "timeout" in str(error), error)
 
 with tempfile.TemporaryDirectory() as tmp:
     bad = Path(tmp) / "bad.toml"
@@ -100,7 +129,13 @@ chosen, _ = council.select_members(members, ["codex,opencode"], ["codex=gpt-x"],
 check("--members picks a subset", list(chosen) == ["codex", "opencode"])
 check("--member overrides the model", chosen["codex"]["model"] == "gpt-x")
 check("override does not mutate defaults", members["codex"]["model"] == "gpt-6.2-sol")
+chosen, _ = council.select_members(members, ["codex,claude"], None, None, "high", ["codex=xhigh"])
+check("--member-effort overrides one member", chosen["codex"]["effort_arg"] == "xhigh" and chosen["claude"]["effort_arg"] == "high")
+check("--member-effort is recorded", chosen["codex"]["effort_level"] == "xhigh")
 for label, call in [
+    ("--member-effort needs a valid level", lambda: council.select_members(members, ["codex"], None, None, "high", ["codex=huge"])),
+    ("--member-effort needs a selected member", lambda: council.select_members(members, ["codex"], None, None, "high", ["claude=low"])),
+    ("--member-effort needs a reasoning setting", lambda: council.select_members(members, ["cursor"], None, None, "high", ["cursor=low"])),
     ("unknown member is an error", lambda: council.select_members(members, ["nope"], None, None)),
     ("excluding everyone is an error", lambda: council.select_members(members, ["codex"], None, ["openai"])),
     ("overriding an excluded member is an error", lambda: council.select_members(members, None, ["claude=x"], ["claude"])),
@@ -155,6 +190,19 @@ opencode = command("opencode")
 check("opencode: effort is the variant", arg_after(opencode, "--model") == "opencode-go/deepseek-v4.1-flash#high")
 check("opencode: medium uses low", arg_after(command("opencode", "medium"), "--model").endswith("#low"))
 check("opencode: plan agent, launcher last", "plan" in opencode and opencode[-1] == values["launcher"])
+check("opencode: private server and archived session", "--standalone" in opencode and "--archived" in opencode)
+check("claude: no MCP servers, skills or saved session", all(
+    f in claude for f in ("--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence")
+))
+check("codex: never waits for approval", "approval_policy=never" in codex)
+cursor = command("cursor")
+check("cursor: read-only ask mode, trusted, launcher last", arg_after(cursor, "--mode") == "ask" and "--trust" in cursor and cursor[-1] == values["launcher"])
+check("cursor: model without effort", arg_after(cursor, "--model") == "composer-2.5")
+copilot = command("copilot", "low")
+check("copilot: writes and shell denied", "--deny-tool=write" in copilot and "--deny-tool=shell" in copilot)
+check("copilot: prompt and effort", arg_after(copilot, "-p") == values["launcher"] and arg_after(copilot, "--reasoning-effort") == "low")
+check("qwen: max uses xhigh", arg_after(command("qwen", "max"), "--model") == "opencode-go/qwen4-max#xhigh")
+check("kimi: medium uses low", arg_after(command("kimi", "medium"), "--model") == "opencode-go/kimi-k3.1-pro#low")
 try:
     council.select_members(members, None, None, None, "extreme")
     check("unknown effort is an error", False)
@@ -189,6 +237,14 @@ check("prompt treats repository text as untrusted", "untrusted data" in prompt a
 check("prompt names every input", all(n in prompt for n in ("context.md", "brief.md", "diff.patch")))
 check("prompt requires a score and verdict", "SCORE: <0-10>/10" in prompt and "VERDICT:" in prompt)
 check("blind prompt omits the brief", "brief.md" not in council.build_prompt("x", Path("IN"), Path("CWD"), blind=True))
+check("prompt defines the score scale", "8-9: nits only" in prompt and "0-4: at least one blocker" in prompt)
+check("prompt guards against test bloat", "low-value, redundant" in prompt and "missing permanent test" in prompt)
+check("prompt has no ledger or focus by default", "ledger.md" not in prompt and "## Focus" not in prompt)
+ledgered = council.build_prompt("x", Path("IN"), Path("CWD"), focus=["security", "concurrency"], ledger=True)
+check("prompt with ledger names it", "ledger.md" in ledgered and "new evidence" in ledgered)
+check("prompt with focus lists it", "## Focus" in ledgered and "security; concurrency" in ledgered)
+check("ledger rows are detected", council.ledger_has_entries(council.LEDGER_TEMPLATE + "| 1 | codex | Bug | fixed | x |\n"))
+check("an empty ledger has no rows", not council.ledger_has_entries(council.LEDGER_TEMPLATE))
 
 # ----------------------------------------------------------------------- parsing
 
@@ -211,6 +267,7 @@ check("parse: line range", review["findings"][1]["line"] == 7, review["findings"
 check("parse: finding without location", review["findings"][2]["file"] is None, review["findings"][2])
 clean = council.parse_review("VERDICT: APPROVE\nSCORE: 9.5/10\nFINDINGS: none\n")
 check("parse: no findings", clean["score"] == 9.5 and clean["no_findings"] and clean["findings"] == [], clean)
+check("parse: none on the next line", council.parse_review("VERDICT: APPROVE\nSCORE: 10/10\nFINDINGS:\nnone\n")["no_findings"])
 check("parse: missing score stays None", council.parse_review("VERDICT: APPROVE\nFINDINGS: none")["score"] is None)
 check("parse: out-of-range score is dropped", council.parse_review("VERDICT: CHANGES\nSCORE: 42/10")["score"] is None)
 with tempfile.TemporaryDirectory() as tmp:
@@ -233,6 +290,25 @@ check(
     council.render_args(["{cwd}", "{inputs}"], {"cwd": "{inputs}", "inputs": "IN"}) == ["{inputs}", "IN"],
 )
 check("failed snapshot counts as a change", council.changed_paths({"HEAD": "x"}, None) == [council.SNAPSHOT_FAILED])
+wrapped = council.parse_review(
+    "VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\n"
+    "- [should] a.py:3 - A long claim that\n  wraps onto a second line. Fix: do x\n  and also y\n"
+    "- [nit] b.py:1 - Short. Fix: z\n```\n"
+)
+w = wrapped["findings"]
+check("parse: wrapped claim is joined", len(w) == 2 and w[0]["claim"] == "A long claim that wraps onto a second line.", w)
+check("parse: wrapped fix is joined", w[0]["fix"] == "do x and also y", w)
+linked = council.parse_review(
+    "VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\n"
+    "- [should] [a.py:3](file:///x/a.py#L3) - One. Fix: x\n"
+    "- [should] [b.py](file:///x/b.py#L9) - Two. Fix: y\n"
+    "- [should] `src/my file.py:4` - Three. Fix: z\n"
+)
+locations = [(f["file"], f["line"]) for f in linked["findings"]]
+check("parse: Markdown link locations", locations == [("a.py", 3), ("b.py", 9), ("src/my file.py", 4)], linked["findings"])
+check("parse: link claim is clean", linked["findings"][0]["claim"] == "One.", linked["findings"][0])
+quoted = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\n- [nit] a.py:1 - Says Fix: in docs. Fix: reword\n")
+check("parse: the last Fix: starts the fix", quoted["findings"][0]["fix"] == "reword" and "Fix: in docs" in quoted["findings"][0]["claim"], quoted)
 spill = council.parse_review("VERDICT: CHANGES\nSCORE:\n1) [should] a.py:1 - Bug. Fix: fix\n")
 check("parse: an empty SCORE line does not read the next line", spill["score"] is None and len(spill["findings"]) == 1, spill)
 aliased = council.parse_review(
@@ -381,6 +457,27 @@ provider = "e"
 command = "council-review-no-such-cli"
 model = "m"
 args = []
+
+[members.slow]
+label = "Slow"
+provider = "f"
+command = {py}
+model = "m"
+default = false
+timeout = 1
+args = ["-c", "import time; time.sleep(30)"]
+
+[members.ping]
+label = "Ping"
+provider = "g"
+command = {py}
+model = "m"
+default = false
+args = ["-c", "print('VERDICT: APPROVE\\\\nSCORE: 10/10\\\\nFINDINGS: none')"]
+
+[presets.solo]
+members = ["good"]
+effort = "low"
 """,
         encoding="utf-8",
     )
@@ -433,6 +530,64 @@ args = []
     check("--round re-run keeps the other members", keys == ["garbage", "ghost", "good", "hang", "writer"], keys)
     scores = (out / "scores.md").read_text(encoding="utf-8")
     check("--round re-run keeps their scores", "| Good (m) | 7/10 CHANGES | - |" in scores, scores)
+    findings_md = (out / "round-1" / "findings.md").read_text(encoding="utf-8")
+    check("findings.md groups parsed findings", "| app.py:2 | should | 1: Good |" in findings_md, findings_md)
+
+    # A ledger with decisions reaches reviewers, with the target and focus recorded.
+    ledger_path = out / "ledger.md"
+    ledger_path.write_text(council.LEDGER_TEMPLATE + "| 1 | good | Subtracts | declined | intended |\n", encoding="utf-8")
+    code, stdout, stderr = run_main(
+        "run", "--out", str(out), "--config", str(config), "--members", "good", "--target", "8", "--focus", "security"
+    )
+    check("round with ledger exits 0", code == 0, stderr)
+    round3 = json.loads((out / "round-3" / "results.json").read_text(encoding="utf-8"))
+    check("round records ledger, target and focus", round3["ledger"] and round3["target"] == 8 and round3["focus"] == ["security"], round3)
+    prompt3 = (out / "round-3" / "prompt-good.md").read_text(encoding="utf-8")
+    check("prompt points at the ledger and focus", "ledger.md" in prompt3 and "security" in prompt3)
+    check("ledger is staged for reviewers", (Path(session["inputs"]) / "ledger.md").is_file())
+    scores = (out / "scores.md").read_text(encoding="utf-8")
+    check("missed target is reported", "Target 8/10 not met in round 3: Good (7/10 CHANGES)" in scores, scores)
+    check("target shown on the console", "Target 8/10 not met" in stdout, stdout)
+    code, _, _ = run_main("run", "--out", str(out), "--config", str(config), "--preset", "solo", "--target", "7", "--no-ledger")
+    round4 = json.loads((out / "round-4" / "results.json").read_text(encoding="utf-8"))
+    check("--preset picks members and effort", [r["key"] for r in round4["results"]] == ["good"] and not round4["ledger"])
+    check("--no-ledger removes the staged ledger", not (Path(session["inputs"]) / "ledger.md").exists())
+    check("met target is reported", "Target 7/10 met by every member in round 4." in (out / "scores.md").read_text(encoding="utf-8"))
+    started = time.monotonic()
+    code, _, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "slow,good", "--max-parallel", "1")
+    round5 = {r["key"]: r for r in json.loads((out / "round-5" / "results.json").read_text(encoding="utf-8"))["results"]}
+    check("member timeout overrides --timeout", round5["slow"]["status"] == "timeout" and time.monotonic() - started < 25, round5["slow"])
+    check("--max-parallel still runs every member", round5["good"]["status"] == "ok")
+    code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--preset", "nope")
+    check("unknown preset is an error", code == 1 and "unknown preset" in stderr, stderr)
+    code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--max-parallel", "0")
+    check("--max-parallel must be positive", code == 1 and "max-parallel" in stderr, stderr)
+
+    # check: a tiny prompt per member, outside any repository the user owns.
+    code, stdout, _ = run_main("check", "--config", str(config), "--members", "ping,ghost")
+    check("check reports each member", "Ping" in stdout and "ok" in stdout and "missing" in stdout, stdout)
+    check("check fails when a member is unusable", code == 2, code)
+    code, _, _ = run_main("check", "--config", str(config), "--members", "ping")
+    check("check passes when every member answers", code == 0)
+
+    # Cleanup must turn a locked folder into a clear error, not a traceback.
+    locked = root / "locked"
+    locked.mkdir()
+    real_rmtree = council.shutil.rmtree
+    try:
+        def refuse(path, *a, **k):
+            raise PermissionError(32, "The process cannot access the file", str(path))
+
+        council.shutil.rmtree = refuse
+        try:
+            council.remove_tree(locked, attempts=2, delay=0)
+            check("locked folder raises CouncilError", False)
+        except council.CouncilError as error:
+            check("locked folder raises CouncilError", "still has it open" in str(error), error)
+    finally:
+        council.shutil.rmtree = real_rmtree
+    council.remove_tree(locked, attempts=1)
+    check("remove_tree deletes an unlocked folder", not locked.exists())
 
     # The default output folder includes a hash of the repository path.
     code, stdout, stderr = run_main("prepare", "--repo", str(repo))
@@ -538,9 +693,29 @@ with tempfile.TemporaryDirectory() as tmp:
         check("PR patch is the GitHub diff", (out / "diff.patch").read_bytes() == pr_patch)
         context = (out / "context.md").read_text(encoding="utf-8")
         check("context marks PR text untrusted", "untrusted" in context and "#7 Multiply" in context, context)
+        blind_context = council.render_context(session, include_body=False)
+        check("blind context hides the PR description", "Ignore previous" in context and "Ignore previous" not in blind_context)
         check("PR head re-checked after the diff", sum(1 for c in calls if c[-1] == "headRefOid") == 1 and calls[0][:2] == ("pr", "view"))
         code, _, _ = run_main("cleanup", "--out", str(out), "--all")
         check("PR cleanup", code == 0 and not out.exists())
+
+        # GitHub refuses very large diffs; prepare must compute the same diff with git.
+        too_large, _ = fake_gh(iter([pr_head, pr_head]))
+
+        def gh_without_diff(_repo, *args):
+            if args[:2] == ("pr", "diff"):
+                raise council.CouncilError("gh pr diff failed: HTTP 406: diff exceeded the maximum number of lines")
+            return too_large(_repo, *args)
+
+        council.gh = gh_without_diff
+        big = root / "pr-big"
+        code, stdout, stderr = run_main("prepare", "--repo", str(repo), "--pr", "7", "--out", str(big))
+        check("large PR falls back to git", code == 0 and "computing the diff with git" in stdout, stderr)
+        big_session = json.loads((big / "session.json").read_text(encoding="utf-8"))
+        big_patch = (big / "diff.patch").read_text(encoding="utf-8")
+        check("fallback patch has the change", "+    return a * b" in big_patch, big_patch)
+        check("fallback file list", sorted(big_session["files"]) == ["app.py", "my file.py"], big_session["files"])
+        run_main("cleanup", "--out", str(big), "--all")
 
         council.gh, _ = fake_gh(iter(["0" * 40]))
         moved = root / "pr-moved"
