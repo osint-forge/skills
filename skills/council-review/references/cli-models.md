@@ -1,12 +1,16 @@
 # Member CLIs
 
 The exact command for each member is in `members.toml`. This file covers install,
-authentication, read-only behavior and caveats. Check every member at once with
-`council.py run --out <out> --dry-run`: it resolves each CLI and prints its command
-without starting a round.
+authentication, read-only behavior and caveats. Two ways to check members:
 
-Model IDs and CLI flags here and in `members.toml` are as of 2026-12-06. They change
-often: when a member fails, re-check with `--dry-run`, `agy models` and `opencode models`.
+- `council.py run --out <out> --dry-run` resolves each CLI and prints its command
+  without starting a round.
+- `council.py check` sends each member a three-line prompt in a scratch repository (no
+  code) and reports which CLIs, sign-ins and models actually answer.
+
+Model IDs, effort variants and CLI flags here and in `members.toml` were checked against
+the installed CLIs on 2026-12-16. They change often: when a member fails, re-check with
+`check`, `agy models`, `opencode models` and `cursor-agent --list-models`.
 
 A CLI that is not on `PATH` is reported as `missing`. The council never falls back to
 another model, because that would make scores and coverage misleading.
@@ -17,7 +21,7 @@ another model, because that would make scores and coverage misleading.
 Each member's `effort` table in `members.toml` turns the level into that CLI's syntax.
 When a CLI lacks a level, the table names the nearest one it has:
 
-| Level | Claude | Codex | Antigravity model | OpenCode variant |
+| Level | Claude | Codex | Antigravity model | OpenCode DeepSeek |
 |---|---|---|---|---|
 | low | `--effort low` | `model_reasoning_effort=low` | `gemini-4-neon-low` | `#low` |
 | medium | `--effort medium` | `model_reasoning_effort=medium` | `gemini-4-neon-medium` | `#low` |
@@ -25,13 +29,28 @@ When a CLI lacks a level, the table names the nearest one it has:
 | xhigh | `--effort xhigh` | `model_reasoning_effort=xhigh` | `gemini-4-neon-xhigh` | `#max` |
 | max | `--effort max` | `model_reasoning_effort=max` | `gemini-4-neon-xhigh` | `#max` |
 
+Optional members: Copilot passes the level to `--reasoning-effort` (which levels work
+depends on the model). Cursor's Composer has no levels; other Cursor models carry the
+level in the model ID. The OpenCode models map to the variants they have:
+
+| Model | Variants | medium | xhigh | max |
+|---|---|---|---|---|
+| `kimi-k3.1-pro`, `glm-5.4` | low, high, max | `#low` | `#max` | `#max` |
+| `qwen4-max` | low, high, xhigh | `#low` | `#xhigh` | `#xhigh` |
+| `grok-4.7` | low, medium, high, xhigh | `#medium` | `#xhigh` | `#xhigh` |
+| `minimax-m4` | all five | `#medium` | `#xhigh` | `#max` |
+
+`--member-effort key=level` sets one member's level, for example a slow member at
+`medium` while the others run at `high`.
+
 `high` is the default because deeper reasoning finds more subtle bugs in review, and
 `xhigh`/`max` roughly double time and cost. In one measured round, Antigravity at
 xhigh took 488 s against Codex's 178 s at high. Raise it for high-risk changes.
 
 The levels were checked against each CLI: Codex and Claude accept all five, Antigravity
-lists `-low` to `-xhigh` model IDs, and DeepSeek v4.1 Flash on OpenCode has the `low`,
-`high` and `max` variants.
+lists `-low` to `-xhigh` model IDs for Neon (Carbon stops at `-high`, so
+`--member antigravity=gemini-4-carbon` needs `--effort high` or lower), and each
+OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
 
 ## Claude Code: Claude Opus
 
@@ -40,7 +59,11 @@ lists `-low` to `-xhigh` model IDs, and DeepSeek v4.1 Flash on OpenCode has the 
 - Read-only: `--tools Read,Grep,Glob` makes only read tools exist, and
   `--permission-mode dontAsk` denies anything not pre-approved. `--add-dir` grants read
   access to the inputs folder. `--setting-sources user` ignores the reviewed repo's
-  `.claude/` settings and hooks.
+  `.claude/` settings and hooks; your user settings, hooks and plugins still load.
+- `--strict-mcp-config` loads no MCP server. Without it, your MCP servers would load
+  and any MCP tool your allow rules approve would be callable, including ones that write
+  (posting to GitHub, for example). `--disable-slash-commands` keeps skills out and
+  `--no-session-persistence` keeps review sessions out of your history.
 - Install: see the Claude Code docs; authenticate by running `claude` once.
 - Exclude it with `--exclude-provider anthropic` when Claude is the host agent.
 
@@ -51,6 +74,14 @@ lists `-low` to `-xhigh` model IDs, and DeepSeek v4.1 Flash on OpenCode has the 
 - Prompt on stdin (`codex exec ... -`); the final answer is written with
   `--output-last-message`.
 - Read-only: `--sandbox read-only`; `--ephemeral` keeps the session out of history.
+  `-c approval_policy=never` makes a denied command fail instead of waiting for an
+  approval that exec mode cannot give.
+- The sandbox blocks writes and network, not execution: Codex may run the reviewed
+  code's tests or scripts to verify a finding. For untrusted code, exclude it.
+- Your `~/.codex/config.toml` still loads, including its MCP servers;
+  `-c mcp_servers={}` does not remove them. `--ignore-user-config` would, but on Windows
+  it also drops the sandbox settings and Codex can then run no command at all, so it is
+  not used. Disable write-capable MCP servers in your config if that matters.
 - Authenticate with `codex login`. Codex applies a project's `.codex/` config only to
   trusted projects, and the throwaway worktree is not trusted.
 - `codex review` is not used because it selects the configured review model, not the
@@ -66,6 +97,10 @@ lists `-low` to `-xhigh` model IDs, and DeepSeek v4.1 Flash on OpenCode has the 
 - Read-only: none in print mode. `--sandbox` restricts the terminal, and `--mode plan`
   waits for approval, so it cannot run non-interactively. The throwaway worktree and the
   change check are the guard.
+- Answers often contain `[file](file:///...#L12)` links; the parser reads them as
+  `file:12`.
+- `agy` also has `--effort` and `--json-schema`; the member keeps the model-suffix form
+  because every model lists its levels as IDs (`agy models`).
 - `--add-dir` adds the inputs folder to the workspace.
 - Install on Windows: `irm https://antigravity.google/cli/install.ps1 | iex`; elsewhere:
   `curl -fsSL https://antigravity.google/cli/install.sh | bash`. The default binary is
@@ -83,6 +118,17 @@ lists `-low` to `-xhigh` model IDs, and DeepSeek v4.1 Flash on OpenCode has the 
 - Read-only: `--agent plan` denies edits. Reading files outside the project needs
   approval in OpenCode, which is why the inputs live inside the worktree. With
   `--in-place`, OpenCode may be unable to read them.
+- `--standalone` runs a private server inside the member's process tree. Without it,
+  `opencode run` hands the work to a shared background service (`opencode serve
+  --service`): a timeout then kills only the client while the review keeps running, and
+  on Windows the service keeps the worktree folder open so `cleanup` cannot delete it.
+  `--archived` keeps review sessions out of the session list.
+- A private server loads the `opencode-go` provider config from opencode.ai when it
+  starts. While that endpoint is down, every OpenCode member fails at once with
+  `Model unavailable: opencode-go/...` (seen on 2026-12-16 as HTTP 500 from
+  `/console/api/v2/config`, while the shared service still answered from its cache).
+  Retry later, or for that run drop `--standalone` in a copy of `members.toml` passed
+  with `--config`.
 - Authenticate with `opencode auth login`.
 - OpenCode loads project config and plugins (`opencode.json`, `.opencode/`) from the
   reviewed checkout at startup, and plugins run as code with your permissions. There is
@@ -91,6 +137,42 @@ lists `-low` to `-xhigh` model IDs, and DeepSeek v4.1 Flash on OpenCode has the 
 - On Windows npm installs `opencode.cmd`, which runs through `cmd.exe`. The script
   refuses arguments containing `% ^ & | < > !` or quotes for `.cmd`/`.bat` shims; keep
   the output folder path free of those characters.
+
+## Cursor: Composer 2.5 (optional)
+
+- CLI: `cursor-agent` (on Windows a `.ps1` script, run through PowerShell); model
+  `composer-2.5`, which has no reasoning levels. Other models carry the level in their
+  ID: `--member cursor=grok-4.7-high`. List them with `cursor-agent --list-models`.
+- Gets the one-line launcher as its prompt argument with `-p`.
+- Read-only: `--mode ask` (Q&A, no edits or commands). `--trust` skips the workspace
+  trust prompt that print mode cannot answer. MCP servers need `--approve-mcps`, which is
+  not passed.
+- Cursor reads project rules (`.cursor/rules`, `AGENTS.md`) from the checkout; the prompt
+  tells it to treat them as untrusted data.
+- Cursor runs your user hooks (`~/.cursor/hooks.json`) through `$SHELL`. On Windows,
+  starting the council from Git Bash sets `SHELL` to bash, PowerShell hooks then fail,
+  and every Cursor tool call is blocked (the answer says so and has no VERDICT). Start
+  the council from PowerShell or with `SHELL` unset.
+- Authenticate with `cursor-agent login`.
+
+## GitHub Copilot: MAI Code 2 (optional)
+
+- CLI: `copilot`; model `mai-code-2`, Microsoft's own model, which accepts every effort
+  level. Copilot also routes to other vendors' models (`copilot help config` lists them);
+  with `--member copilot=<model>` pick one whose provider is not already on the council.
+  `auto` accepts no `--reasoning-effort`, so it fails with this member's arguments.
+- Prompt: the launcher via `-p`, with `-s` for the answer only.
+- Read-only: `--deny-tool=write --deny-tool=shell` (deny rules beat every allow rule),
+  `--disable-builtin-mcps`, `--no-ask-user`, `--no-custom-instructions` (skips the
+  checkout's `AGENTS.md` and similar files).
+- Authenticate with `copilot login`.
+
+## More OpenCode models (optional)
+
+`kimi`, `glm`, `qwen`, `grok` and `minimax` run through OpenCode exactly like the
+DeepSeek member, with the same flags and caveats, and each has its own provider so it
+adds an independent opinion. They use the `opencode-go` subscription. Variants per model
+are in the effort table above.
 
 ## Adding a member
 
@@ -108,7 +190,11 @@ output = "stdout"        # or "file" with {final} in args
 args = ["review", "--model", "{model}", "--reasoning", "{effort}", "--read-only"]
 # Map every level; omit the table and {effort} if the CLI has no reasoning setting.
 effort = { low = "low", medium = "medium", high = "high", xhigh = "high", max = "high" }
+timeout = 600            # optional: default seconds for this member; --timeout overrides it
 ```
+
+A preset is a named member set: `[presets.<name>]` with `members = [...]` and an optional
+`effort` and `description`.
 
 Pick the CLI's strongest read-only mode, keep the prompt off the command line where
 the CLI allows it, and add a test for the command shape in
