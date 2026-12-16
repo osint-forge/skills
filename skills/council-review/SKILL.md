@@ -124,8 +124,8 @@ Re-run the covering checks. Then decide whether another round is worth its cost:
 - Start a new round only when you fixed a blocker or should. Run `prepare` again (it
   refreshes the worktree and patch, keeps the brief and ledger; for a PR with unpushed
   fixes use `--base <PR base>` and the same `--out`), update the brief's checks, then
-  `run`. Add `--skip-approved` to leave out members that approved last round (at the
-  target, if set) when your fixes do not touch what they reviewed; the target line
+  `run`. Add `--skip-approved` to leave out members that approved last round with a
+  score, no blocker or should finding, and the target if set, when your fixes do not touch what they reviewed; the target line
   still lists them, with the commit they approved when it is an earlier one. Report
   that in the summary: a skipped member did not review the latest commit.
 - Stop when the target is met (`--target N` reports it in `scores.md`), when a round

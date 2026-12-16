@@ -126,7 +126,7 @@ uv run scripts/council.py check --exclude-provider anthropic
 --no-ledger                   do not show earlier rounds' decisions to reviewers
 --round N                     re-run a specific round
 --retry-failed                rerun the latest round's failed members (timeout, error, no verdict)
---skip-approved               leave out members that approved last round (and met --target)
+--skip-approved               leave out members that approved last round with no open finding
 --allow-incomplete-brief      run with TODO(agent) markers left in the brief
 --dry-run                     print each member's command; no round, no scores
 ```

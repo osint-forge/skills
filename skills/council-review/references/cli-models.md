@@ -86,9 +86,10 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   `--ignore-user-config` on Windows also drops the sandbox settings so Codex can run no
   command. So the member sets `mcp_off = "codex"`: before each run the script reads
   `codex mcp list --json` and adds `-c mcp_servers.<name>.enabled=false` for every
-  enabled server. If the listing fails twice, or a server name cannot be passed safely,
-  the member does not run (status `error`): it fails closed rather than run with your
-  servers on. `--disable apps` drops the remote app connectors (site deploys, account
+  enabled server. If the listing fails twice, or a server name has characters other
+  than letters, digits, `_` and `-` (Codex's `-c` splits keys at every dot, even inside
+  quotes), the member does not run (status `error`): it fails closed rather than run
+  with your servers on. Rename such a server or disable it in your config. `--disable apps` drops the remote app connectors (site deploys, account
   settings) the same way.
 - `--json` prints events to stdout; the answer still comes from `--output-last-message`
   and the token usage from the `turn.completed` event.

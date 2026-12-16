@@ -1334,11 +1334,11 @@ def by_file_table(groups: list[dict]) -> list[str]:
     """Members per file across its rows, so agreement on a whole file shows even when the
     findings point at lines too far apart to share a row."""
     files: dict[str, dict] = {}
-    for number, group in enumerate(groups, 1):
+    for row_no, group in enumerate(groups, 1):
         if group["file"] is None:
             continue
         entry = files.setdefault(group["file"], {"rows": [], "members": set(), "severities": []})
-        entry["rows"].append(number)
+        entry["rows"].append(row_no)
         entry["members"].update(r["label"] for _, r in group["items"])
         entry["severities"].extend(f["severity"] for f, _ in group["items"])
     if not any(len(entry["rows"]) > 1 for entry in files.values()):
@@ -1387,7 +1387,7 @@ def write_findings(round_dir: Path, results: list[dict]) -> Path:
         "| # | Location | Worst | Members | Claims |",
         "|---|---|---|---|---|",
     ]
-    for number, group in enumerate(groups, 1):
+    for row_no, group in enumerate(groups, 1):
         if group["file"] is None:
             where = "(no location)"
         elif group["start"] == group["end"]:
@@ -1399,7 +1399,7 @@ def write_findings(round_dir: Path, results: list[dict]) -> Path:
             cell(f"{r['key']} [{f.get('label') or f['severity']}]: {f['claim']}" + (f" Fix: {f['fix']}" if f["fix"] else ""))
             for f, r in group["items"]
         )
-        lines.append(f"| {number} | {cell(where)} | {worst(group['items'])} | {len(members)}: {cell(', '.join(members))} | {claims} |")
+        lines.append(f"| {row_no} | {cell(where)} | {worst(group['items'])} | {len(members)}: {cell(', '.join(members))} | {claims} |")
     if not groups:
         lines.append("| - | - | - | - | No parsed findings. |")
     lines += by_file_table(groups)
@@ -1527,6 +1527,9 @@ def plan_retry(args: argparse.Namespace, out: Path, session: dict) -> list[str] 
     args.focus = args.focus or data.get("focus") or None
     if args.target is None:
         args.target = data.get("target")
+    timed_out = [r["label"] for r in failed if r["status"] == "timeout"]
+    if timed_out and args.timeout is None:
+        say(f"note: {', '.join(timed_out)} timed out; the same limit applies again unless you pass --timeout")
     return [r["key"] for r in failed]
 
 
@@ -1541,10 +1544,14 @@ def drop_approved(
         return members, [], None, target
     target = data.get("target") if target is None else target
     fields = ("key", "label", "model", "effort", "verdict", "score")
+    # An approval counts only with a score and no blocker, should or unlabeled finding:
+    # a member that approves while listing such a finding contradicts itself.
     earlier_answers = [
         {k: r.get(k) for k in fields} | {"round": number, "head": data.get("head")}
         for r in data["results"]
         if r["status"] == "ok"
+        and r.get("score") is not None
+        and not any(f.get("severity") in ("blocker", "should", "unknown") for f in r.get("findings") or [])
     ]
     earlier_answers += data.get("skipped") or []
     remaining, skipped = {}, []

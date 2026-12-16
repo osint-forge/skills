@@ -5,6 +5,7 @@
 # ///
 """Offline tests for the council-review orchestration script."""
 
+import argparse
 import contextlib
 import importlib.util
 import io
@@ -400,6 +401,29 @@ carried = council.target_line({"target": 8, "round": 3, "head": "b" * 40, "resul
 ], "skipped": [{"label": "S", "score": None, "verdict": "APPROVE", "round": 1, "head": "a" * 40}]})
 check("target: a skipped approval shows its score and commit",
       "S (no score in round 1, on aaaaaaaaaaaa)" in carried and "earlier commit" in carried, carried)
+with tempfile.TemporaryDirectory() as tmp:
+    fake_out = Path(tmp)
+    (fake_out / "round-1").mkdir()
+
+    def answer(key, score, severity=None, status="ok", verdict="APPROVE"):
+        findings = [{"severity": severity}] if severity else []
+        return {"key": key, "label": key.upper(), "model": "m", "effort": None, "status": status,
+                "verdict": verdict, "score": score, "findings": findings}
+
+    (fake_out / "round-1" / "results.json").write_text(json.dumps({"round": 1, "head": "h", "target": None, "results": [
+        answer("a", 9, "should"), answer("b", None), answer("c", 9, "nit"), answer("d", None, status="timeout", verdict=None),
+    ]}), encoding="utf-8")
+    fake_members = {k: {"model": "m", "effort_level": None, "label": k.upper()} for k in "abcd"}
+    remaining, skipped, _, _ = council.drop_approved(fake_members, fake_out, None)
+    check("skip: only a scored approval with no blocker or should is skipped",
+          sorted(remaining) == ["a", "b", "d"] and [s["key"] for s in skipped] == ["c"], (remaining, skipped))
+    retry_args = argparse.Namespace(members=None, preset=None, member=None, member_effort=None, effort=None,
+                                    exclude_provider=None, skip_approved=False, round=None, no_ledger=False,
+                                    focus=None, target=None, timeout=None, blind=False)
+    printed = io.StringIO()
+    with contextlib.redirect_stdout(printed):
+        council.plan_retry(retry_args, fake_out, {"head": "h"})
+    check("retry: a timed-out member gets a --timeout hint", "D timed out" in printed.getvalue() and "--timeout" in printed.getvalue(), printed.getvalue())
 none_but = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\nNone of these block merge, but:\n")
 check("parse: 'None of these...' is not 'no findings'", not none_but["no_findings"], none_but)
 check("parse: link claim is clean", linked["findings"][0]["claim"] == "One.", linked["findings"][0])
