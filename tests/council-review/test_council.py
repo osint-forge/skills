@@ -297,10 +297,11 @@ with tempfile.TemporaryDirectory() as tmp:
           and council.drop_unknown_disables(cmd, None) == cmd)
     council._codex_features.clear()
     for output, label in (
-        ("print('Features:')\\nprint('apps  stable  true')", "a header line"),
+        ("print('Features:')\nprint('apps  stable  true')", "a header line"),
         ("print('[{\"name\": \"apps\"}]')", "JSON"),
         ("print('* apps  stable  true')", "decorated rows"),
         ("pass", "no output"),
+        ("import sys\nprint('apps  stable  true')\nsys.exit(1)", "a failed command"),
     ):
         fake_codex.write_text(output + "\n", encoding="utf-8")
         check(f"codex features: {label} keeps every --disable",
