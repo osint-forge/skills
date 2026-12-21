@@ -28,8 +28,20 @@ Optional members, run with `--members <key>` or a preset:
 | `grok` | Grok 4.7 | `opencode` | `opencode-go/grok-4.7` | xai |
 | `minimax` | MiniMax M4 | `opencode` | `opencode-go/minimax-m4` | minimax |
 
-Presets: `quick` (Codex and Claude at medium), `deep` (the default members at xhigh)
-and `wide` (one member from every provider at high).
+Native reviewers, each CLI's own review command instead of the council prompt. They
+report in their own format with no score, and the agent reads them in full.
+`claude-native` and `opencode-native` get a shell limited to git by text rules that a
+prompt-injected reviewer can get around, so run them on trusted code only:
+
+| Key | Runs | CLI | Default model | Provider |
+|---|---|---|---|---|
+| `claude-native` | `/code-review` | `claude` | `opus` | anthropic |
+| `codex-native` | `codex exec review` | `codex` | `gpt-6.2-sol` | openai |
+| `opencode-native` | `/review` | `opencode` | `opencode-go/deepseek-v4.1-flash` | deepseek |
+
+Presets: `quick` (Codex and Claude at medium), `deep` (the default members at xhigh),
+`wide` (one member from every provider at high) and `native` (the three native
+reviewers at high).
 
 Every member runs at the same reasoning effort, `high` by default (`--effort`), unless
 `--member-effort key=level` overrides one. The agent excludes its own provider, so a
@@ -111,7 +123,8 @@ uv run scripts/council.py check --exclude-provider anthropic
 --member codex=gpt-6.2-sol    override a member's model (repeatable)
 --member-effort codex=xhigh   override one member's effort (repeatable)
 --effort high                 low, medium, high, xhigh or max for every member
---exclude-provider anthropic  skip a provider or member key (repeatable)
+--exclude-provider anthropic  skip a provider or member key (repeatable); a native member
+                              named in --members is kept
 --config members.toml         alternative members file
 --timeout 900                 seconds per member, over a member's own timeout (default: the member's, else 900; check 180)
 --max-parallel 2              run at most this many members at once

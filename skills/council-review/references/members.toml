@@ -7,13 +7,16 @@
 #   default   true when the member runs without --members or --preset
 #   prompt    "stdin": the full prompt is piped to stdin
 #             "launcher": {launcher} is a one-line instruction to read {prompt_file}
+#             "none": no council prompt; only for a native member
+#   native    true for a member that runs its CLI's own review command (unscored)
 #   output    "stdout": the answer is stdout; "file": the CLI writes {final}
 #   stdout    "text" (default), "json" (one result object: the answer is its "result"
 #             or "response") or "jsonl" (OpenCode or Codex events)
 #   usage     optional: how to read token usage and cost from that JSON; one of
 #             claude, codex, antigravity, cursor, opencode, or copilot (read from {usage})
 #   args      argument template; placeholders are {model}, {effort}, {launcher},
-#             {prompt_file}, {inputs}, {cwd}, {final}, {usage} and {settings}
+#             {prompt_file}, {inputs}, {cwd}, {final}, {usage}, {settings} and {base}
+#             (the commit the change branched from)
 #   effort    maps every --effort level (low, medium, high, xhigh, max) to the text
 #             that replaces {effort}. A CLI without a level maps it to the nearest one
 #             it has, written out here so the choice is visible. Omit the table (and
@@ -283,6 +286,100 @@ args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--ag
 # Variants: low, medium, high, xhigh, max.
 effort = { low = "#low", medium = "#medium", high = "#high", xhigh = "#xhigh", max = "#max" }
 
+# ------------------------------------------------------------------ native reviewers
+# Each CLI's own review command (Claude Code's /code-review, `codex exec review`,
+# OpenCode's /review) instead of the council prompt. They run their own method, report
+# in their own format and give no score: status "native", read in full by the host.
+# They diff the checkout against {base}, the commit the change branched from, so they
+# need git in the shell: each allows only read-only git subcommands (no git grep, whose
+# pager option can hide in bundled short flags) and denies git options that write a
+# file or run a program. Those rules match command text, so abbreviated options, quoted
+# pieces and paths outside the repository get around them: claude-native and
+# opencode-native are for trusted code only (see cli-models.md). Codex keeps its sandbox.
+# --exclude-provider drops them like any member, unless you name one in --members: the
+# host excludes its own opinion, not its harness's review command.
+
+[members.claude-native]
+label = "Claude /code-review (Claude Code)"
+provider = "anthropic"
+command = "claude"
+model = "opus"
+default = false
+native = true
+prompt = "none"
+output = "stdout"
+stdout = "json"
+usage = "claude"
+# --setting-sources "" loads no settings file, so no allow rule but these reaches Bash;
+# Claude Code itself still allows plain read-only commands (echo, head). `git diff:*`
+# matches whole words, so it does not allow git difftool.
+args = [
+  "-p", "/code-review {effort} the changes from commit {base} to the working tree (git diff {base})",
+  "--setting-sources", "",
+  "--strict-mcp-config",
+  "--no-session-persistence",
+  "--output-format", "json",
+  "--model", "{model}",
+  "--effort", "{effort}",
+  "--tools", "Read,Grep,Glob,Bash,Agent",
+  "--allowedTools", "Agent,Bash(git diff:*),Bash(git show:*),Bash(git log:*),Bash(git blame:*),Bash(git rev-parse:*),Bash(git merge-base:*),Bash(git status:*),Bash(git ls-files:*),Bash(git cat-file:*)",
+  "--disallowedTools", "Bash(*--out*),Bash(* -O*),Bash(*--open*),Bash(*--ext*),Bash(*--textc*),Bash(*--filt*),Bash(*--no-index*),Bash(*--contents*)",
+  "--permission-mode", "dontAsk",
+]
+effort = { low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+[members.codex-native]
+label = "Codex review (Codex)"
+provider = "openai"
+command = "codex"
+model = "gpt-6.2-sol"
+default = false
+native = true
+prompt = "none"
+output = "file"
+stdout = "jsonl"
+# Review mode reports zero tokens, so no usage. Its read-only sandbox needs no allow-list.
+# Review mode runs `review_model` from your config, not --model, so both are set.
+mcp_off = "codex"
+args = [
+  "exec", "review",
+  "--base", "{base}",
+  "--json",
+  "--disable", "apps",
+  "--disable", "plugins",
+  "--model", "{model}",
+  "-c", "review_model={model}",
+  "-c", "model_reasoning_effort={effort}",
+  "-c", "approval_policy=never",
+  "-c", "sandbox_mode=read-only",
+  "--ephemeral",
+  "--output-last-message", "{final}",
+]
+effort = { low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
+
+[members.opencode-native]
+label = "OpenCode /review (DeepSeek v4.1 Flash)"
+provider = "deepseek"
+command = "opencode"
+model = "opencode-go/deepseek-v4.1-flash"
+default = false
+native = true
+prompt = "none"
+output = "stdout"
+stdout = "jsonl"
+usage = "opencode"
+# "git diff *" needs the space, so git difftool stays denied. OpenCode checks each part of
+# a chained command; the deny rules after the allows also refuse pipes and redirection.
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow","shell":{"*":"deny","git diff":"allow","git diff *":"allow","git show":"allow","git show *":"allow","git log":"allow","git log *":"allow","git blame":"allow","git blame *":"allow","git rev-parse":"allow","git rev-parse *":"allow","git merge-base":"allow","git merge-base *":"allow","git status":"allow","git status *":"allow","git ls-files":"allow","git ls-files *":"allow","git cat-file":"allow","git cat-file *":"allow","*;*":"deny","*|*":"deny","*&*":"deny","*>*":"deny","*<*":"deny","*`*":"deny","*$*":"deny","*--out*":"deny","* -O*":"deny","*--open*":"deny","*--ext*":"deny","*--textc*":"deny","*--filt*":"deny","*--no-index*":"deny","*--contents*":"deny"}}}}}' }
+args = [
+  "run", "--standalone", "--archived",
+  "--model", "{model}{effort}",
+  "--agent", "plan",
+  "--format", "json",
+  "/review the changes from commit {base} to the working tree, including uncommitted changes (git diff {base})",
+]
+effort = { low = "#low", medium = "#low", high = "#high", xhigh = "#max", max = "#max" }
+
 # ------------------------------------------------------------------ presets
 # --preset <name> picks the members (and effort) below; explicit --members and
 # --effort win. --exclude-provider still applies, so the host's provider is dropped.
@@ -300,4 +397,9 @@ effort = "xhigh"
 [presets.wide]
 description = "The most independent opinions: one member per provider."
 members = ["claude", "codex", "antigravity", "opencode", "cursor", "copilot", "kimi", "glm", "qwen", "grok", "minimax"]
+effort = "high"
+
+[presets.native]
+description = "Each CLI's own review command; unscored, for findings the council prompt may miss."
+members = ["claude-native", "codex-native", "opencode-native"]
 effort = "high"

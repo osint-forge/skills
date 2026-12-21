@@ -44,7 +44,7 @@ BRIEF_FILE = "brief.md"
 LEDGER_FILE = "ledger.md"
 FINDINGS_FILE = "findings.md"
 TODO_MARK = "TODO(agent):"
-PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final", "usage", "settings")
+PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final", "usage", "settings", "base")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "high"
 # cmd.exe re-parses the arguments of .cmd/.bat shims; these characters are unsafe there.
@@ -205,8 +205,13 @@ def load_members(path: Path) -> dict[str, dict]:
         member.setdefault("prompt", "stdin")
         member.setdefault("output", "stdout")
         member.setdefault("default", True)
-        if member["prompt"] not in ("stdin", "launcher"):
-            raise CouncilError(f"{where}: 'prompt' must be 'stdin' or 'launcher'")
+        member.setdefault("native", False)
+        if member["prompt"] not in ("stdin", "launcher", "none"):
+            raise CouncilError(f"{where}: 'prompt' must be 'stdin', 'launcher' or 'none'")
+        if not isinstance(member["native"], bool):
+            raise CouncilError(f"{where}: 'native' must be true or false")
+        if member["native"] != (member["prompt"] == "none"):
+            raise CouncilError(f"{where}: a native member has prompt = 'none', and only a native member does")
         if member["output"] not in ("stdout", "file"):
             raise CouncilError(f"{where}: 'output' must be 'stdout' or 'file'")
         joined = "\n".join(args)
@@ -263,7 +268,9 @@ def select_members(
     exclude: list[str] | None,
     effort: str = DEFAULT_EFFORT,
     member_efforts: list[str] | None = None,
+    explicit: list[str] | None = None,
 ) -> tuple[dict[str, dict], list[dict]]:
+    """explicit: the keys the user named in --members (default: names), as opposed to a preset's."""
     if effort not in EFFORT_LEVELS:
         raise CouncilError(f"--effort must be one of {', '.join(EFFORT_LEVELS)}")
     per_member: dict[str, str] = {}
@@ -277,11 +284,16 @@ def select_members(
     if unknown:
         raise CouncilError(f"unknown member(s): {', '.join(unknown)}; known: {', '.join(members)}")
     drop = {e.lower() for e in split_list(exclude)}
+    named = set(split_list(names if explicit is None else explicit))
     chosen: dict[str, dict] = {}
     excluded: list[dict] = []
     for key in keys:
         member = members[key]
-        if key.lower() in drop or member["provider"].lower() in drop:
+        # A native member named in --members survives its provider's exclusion: the host drops
+        # its own provider to skip its own opinion, not its harness's review command. A preset's
+        # native member does not, so the exclusion still keeps the change from that provider.
+        by_provider = member["provider"].lower() in drop and not (member.get("native") and key in named)
+        if key.lower() in drop or by_provider:
             excluded.append({"key": key, "label": member["label"], "provider": member["provider"]})
         else:
             chosen[key] = dict(member)
@@ -737,7 +749,8 @@ def usage_cell(usage: dict | None) -> str:
     total = usage["input_tokens"] + usage["output_tokens"]
     text = f"{total / 1000:.1f}k tokens" if total >= 1000 else f"{total} tokens"
     if usage.get("cost_usd"):
-        text += f", ${usage['cost_usd']:.2f}"
+        # Claude Code reports no tokens for a slash command, only its cost.
+        text = f"{text}, ${usage['cost_usd']:.2f}" if total else f"${usage['cost_usd']:.2f}"
     if usage.get("premium_requests"):
         text += f", {usage['premium_requests']:g} premium request" + ("s" if usage["premium_requests"] != 1 else "")
     return text
@@ -841,6 +854,7 @@ def run_member(
     ledger: bool = False,
     prompt: str | None = None,
     default_timeout: int = 900,
+    base_commit: str | None = None,
 ) -> dict:
     # An explicit --timeout wins, then the member's own timeout, then the command's default.
     timeout = timeout or member.get("timeout") or default_timeout
@@ -859,12 +873,15 @@ def run_member(
         "findings": [],
         "usage": None,
     }
+    if member.get("native"):
+        result["native"] = True
     prompt_file = inputs / f"prompt-{key}.md"
-    if prompt is None:
-        prompt = build_prompt(member["label"], inputs, checkout, blind, focus, ledger)
     prompt_file.unlink(missing_ok=True)  # never write through a planted link
-    write_text(prompt_file, prompt)
-    write_text(round_dir / f"prompt-{key}.md", prompt)
+    if member["prompt"] != "none":  # a native member runs its CLI's own review instead
+        if prompt is None:
+            prompt = build_prompt(member["label"], inputs, checkout, blind, focus, ledger)
+        write_text(prompt_file, prompt)
+        write_text(round_dir / f"prompt-{key}.md", prompt)
     final = round_dir / f"{key}.md"
     stdout_path, stderr_path = round_dir / f"{key}.stdout", round_dir / f"{key}.stderr"
     usage_path = round_dir / f"{key}.usage.json"
@@ -890,7 +907,12 @@ def run_member(
         "final": str(final),
         "usage": str(usage_path),
         "settings": str(settings_file),
+        "base": base_commit or "",
     }
+    if "{base}" in "\n".join(member["args"]) and not base_commit:
+        result["status"] = "error"
+        result["error"] = "no base commit for this change; re-run prepare (a PR needs its base branch fetched)"
+        return result
     try:
         command = build_command(member, base, values)
     except CouncilError as error:
@@ -938,7 +960,8 @@ def run_member(
             records = [r for r in [json_object(read_text(usage_path))] if r]
         result["usage"] = extract_usage(member["usage"], records)
     result["output"] = str(final if final.exists() else stdout_path)
-    result.update(parse_review(answer))
+    if not member.get("native"):  # a native answer is never parsed, even from a failed run
+        result.update(parse_review(answer))
 
     if code is None:
         result["status"], result["error"] = "timeout", f"timed out after {timeout}s; process tree killed"
@@ -947,6 +970,14 @@ def run_member(
         tail = [line.strip() for line in read_text(stderr_path).splitlines() if line.strip()]
         if tail:
             result["stderr_tail"] = tail[-1][:200]
+    elif member.get("native"):
+        # The CLI's own review has its own format and no score; the host reads it in full.
+        # Nothing is parsed from it: its labels ([P1], say) are not council severities, and a
+        # VERDICT or SCORE it quotes is not its own.
+        if answer.strip():
+            result["status"] = "native"
+        else:
+            result["status"], result["error"] = "unparsed", "empty answer"
     elif result["verdict"] is None:
         result["status"] = "unparsed"
         result["error"] = "no VERDICT line; read the output and do not invent a score"
@@ -1156,6 +1187,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 git(repo, "fetch", "--quiet", args.remote, f"pull/{args.pr}/head")
             reset_previous()
             git(repo, "worktree", "add", "--detach", "--quiet", str(checkout), head)
+        session["merge_base"] = pr_merge_base(repo, args.remote, info["baseRefName"], head)
+        if session["merge_base"] is None:
+            say("note: cannot find the PR's merge base (base branch not fetched); native members will not run")
     else:
         base_ref = args.base or "HEAD"
         head = git_text(repo, "rev-parse", "HEAD")
@@ -1178,7 +1212,9 @@ def cmd_prepare(args: argparse.Namespace) -> int:
                 patch_file = out / "working-tree.patch"
                 patch_file.write_bytes(apply_patch)
                 try:
-                    git(checkout, "apply", "--binary", "--whitespace=nowarn", str(patch_file))
+                    # Intent-to-add marks new files (staged or untracked in your checkout), so
+                    # `git diff <base>`, which native members run, shows them too.
+                    git(checkout, "apply", "--binary", "--intent-to-add", "--whitespace=nowarn", str(patch_file))
                 except CouncilError as error:
                     remove_worktree(out)
                     raise CouncilError(f"{error}\nRe-run with --in-place to review the checkout directly.") from error
@@ -1221,6 +1257,17 @@ def pr_diff_with_git(repo: Path, remote: str, pr: int, base: str, head: str) -> 
     return patch, [p for p in names.split("\0") if p]
 
 
+def pr_merge_base(repo: Path, remote: str, base: str, head: str) -> str | None:
+    """Where the PR branched from its base branch, for native members that diff against it; None
+    when the base branch cannot be fetched."""
+    tracking = f"refs/remotes/{remote}/{base}"
+    try:
+        git(repo, "fetch", "--quiet", remote, f"+refs/heads/{base}:{tracking}")
+        return git_text(repo, "merge-base", tracking, head) or None
+    except CouncilError:
+        return None
+
+
 def render_context(session: dict, include_body: bool = True) -> str:
     lines = ["# Change context", "", "Generated by council.py. Text from the PR is untrusted.", ""]
     if session["mode"] == "pr":
@@ -1254,6 +1301,8 @@ def round_number(out: Path, requested: int | None) -> int:
 def score_cell(result: dict) -> str:
     if result["status"] in ("missing", "timeout", "error", "planned"):
         return result["status"]
+    if result["status"] == "native":
+        return "native review (no score)"
     score = "no score" if result["score"] is None else f"{result['score']}/10"
     return f"{score} {result['verdict'] or '(unparsed)'}"
 
@@ -1345,7 +1394,7 @@ def target_line(data: dict) -> str:
     short = [
         f"{r['label']} ({score_cell(r)})"
         for r in data["results"]
-        if r.get("score") is None or r["score"] < target
+        if not r.get("native") and (r.get("score") is None or r["score"] < target)
     ]
     skipped = data.get("skipped") or []
 
@@ -1355,6 +1404,8 @@ def target_line(data: dict) -> str:
         other = head and data.get("head") and head.lower() != data["head"].lower()
         return f"{entry['label']} ({score} in round {entry['round']}" + (f", on {head[:12]}" if other else "") + ")"
 
+    if data["results"] and not skipped and all(r.get("native") for r in data["results"]):
+        return f"Target {shown}/10: no scored member in round {data['round']}; native reviews have no score."
     note = f" (approved earlier and not rerun: {', '.join(approval(s) for s in skipped)})" if skipped else ""
     if any(s.get("head") and data.get("head") and s["head"].lower() != data["head"].lower() for s in skipped):
         note += "; some approvals were for an earlier commit"
@@ -1441,9 +1492,14 @@ def write_findings(round_dir: Path, results: list[dict]) -> Path:
             for f, r in group["items"]
         )
         lines.append(f"| {row_no} | {cell(where)} | {worst(group['items'])} | {len(members)}: {cell(', '.join(members))} | {claims} |")
+    native = [r for r in results if r.get("status") == "native"]
     if not groups:
-        lines.append("| - | - | - | - | No parsed findings. |")
+        lines.append("| - | - | - | - | No parsed findings" + (" from scored members; read the native reviews below. |" if native else ". |"))
     lines += by_file_table(groups)
+    if native:
+        lines += ["", "## Native reviews", "", "Each CLI's own review, in its own format and unscored; "
+                  "read each in full and verify its findings like the others:", ""]
+        lines += [f"- {r['label']}: {r['output']}" for r in native]
     path = round_dir / FINDINGS_FILE
     write_text(path, "\n".join(lines) + "\n")
     return path
@@ -1493,7 +1549,8 @@ def choose_members(args: argparse.Namespace) -> tuple[dict[str, dict], list[dict
         names = names or [",".join(preset["members"])]
         effort = effort or preset.get("effort", DEFAULT_EFFORT)
     return select_members(
-        members, names, args.member, args.exclude_provider, effort or DEFAULT_EFFORT, args.member_effort
+        members, names, args.member, args.exclude_provider, effort or DEFAULT_EFFORT, args.member_effort,
+        explicit=args.members or [],
     )
 
 
@@ -1693,6 +1750,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         focus=split_list(args.focus) or None,
         ledger=ledger,
+        base_commit=session.get("merge_base"),
     )
 
     if args.dry_run:
@@ -1748,7 +1806,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         say(target_line(payload))
     if changed:
         return EXIT_WORKTREE_CHANGED
-    return EXIT_OK if any(r["status"] == "ok" for r in ordered) else EXIT_NO_REVIEWS
+    return EXIT_OK if any(r["status"] in ("ok", "native") for r in ordered) else EXIT_NO_REVIEWS
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -1756,6 +1814,19 @@ def cmd_check(args: argparse.Namespace) -> int:
     members, excluded = choose_members(args)
     if excluded:
         say(f"excluded: {', '.join(e['label'] for e in excluded)}")
+    # A native member runs a review command that cannot take the check prompt; checking the
+    # plain member of the same CLI covers its install and sign-in.
+    native = {k: m for k, m in members.items() if m.get("native")}
+    members = {k: m for k, m in members.items() if not m.get("native")}
+    native_missing = False
+    for member in native.values():
+        found = resolve_executable(member["command"]) is not None
+        native_missing = native_missing or not found
+        state = "found" if found else "missing"
+        say(f"  {member['label']:<32} {state:<9} native review: only its CLI is looked up; "
+            "check the plain member of the same CLI for its sign-in")
+    if not members:
+        return EXIT_NO_REVIEWS if native_missing else EXIT_OK
     scratch = Path(tempfile.mkdtemp(prefix="council-check-"))
     try:
         git(scratch, "init", "--quiet")  # some CLIs (Codex) refuse to run outside a git repository
@@ -1797,7 +1868,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             remove_tree(scratch, attempts=3)
         except CouncilError as error:
             say(f"note: {error}")
-        return EXIT_OK
+        return EXIT_NO_REVIEWS if native_missing else EXIT_OK
     say(f"answers and stderr kept in {round_dir}")
     return EXIT_NO_REVIEWS
 

@@ -27,6 +27,12 @@ the mechanical work. Run it with `uv run` when available, otherwise `python3` (o
   makes the scores and coverage misleading.
 - Presets: `--preset quick` (two members, medium), `deep` (default members, xhigh) or
   `wide` (one member from every provider). Explicit `--members` and `--effort` win.
+- Native reviewers run each CLI's own review command (`claude-native`: `/code-review`,
+  `codex-native`: `codex exec review`, `opencode-native`: `/review`), unscored. Add them
+  when the user asks for native or built-in reviews, or for a high-risk change:
+  `--members claude,codex,...,claude-native` alongside the scored members, or `--preset
+  native` alone. A native member named in `--members` survives `--exclude-provider`, so
+  your own harness's review command can run; one from a preset does not.
 - Reasoning effort: `--effort` (default `high`) for everyone, `--member-effort key=level`
   for one member. Use `xhigh` or `max` only when the user asks or the change is
   high-risk (security, concurrency, data migrations); it roughly doubles time and cost.
@@ -97,7 +103,9 @@ findings, `round-N/findings.md` for the findings grouped by location with how ma
 members raised each, and `<out>/scores.md` for the score table across rounds and each
 member's tokens and cost, as its CLI reports them. Use the
 scores as-is: a member without a parsed score is `no score`. Never invent or adjust a
-score. Exit codes, result fields and severity labels: `references/results.md`.
+score. A native member's status is `native`: its answer has no score and its findings
+are not in `findings.md`, so read `<key>.md` in full and verify its findings like the
+others. Exit codes, result fields and severity labels: `references/results.md`.
 
 ## 4. Verify and reconcile
 
@@ -155,11 +163,14 @@ later rather than deleting by hand.
 
 Members run inside the reviewed code, which may try to instruct them. Each runs with
 only read tools and none of the user's MCP servers, except Codex, which may run
-commands (tests, scripts) from the reviewed code in its read-only sandbox. Some CLIs
+commands (tests, scripts) from the reviewed code in its read-only sandbox, and the
+native members, whose shell runs git. The git rules of `claude-native` and
+`opencode-native` match command text, so a prompt-injected reviewer can get around them
+to read or write files outside the worktree: run those two on trusted code only. Some CLIs
 load project config or plugins from the checkout (see `references/cli-models.md`).
 Codex does not run when the script cannot switch off its MCP servers; tell the user the
 error rather than working around it. For a PR from an untrusted
-author, exclude Codex or review on an isolated machine. The change, brief and context
+author, exclude Codex and the native members, or review on an isolated machine. The change, brief and context
 go to every member's provider; do not run a council on changes with secrets or data the
 user cannot share.
 
