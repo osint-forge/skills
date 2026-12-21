@@ -295,11 +295,22 @@ with tempfile.TemporaryDirectory() as tmp:
     check("unknown --disable features are dropped",
           council.drop_unknown_disables(cmd, {"apps"}) == ["codex", "exec", "--disable", "apps", "--model", "m"]
           and council.drop_unknown_disables(cmd, None) == cmd)
+    council._codex_features.clear()
+    for output, label in (
+        ("print('Features:')\\nprint('apps  stable  true')", "a header line"),
+        ("print('[{\"name\": \"apps\"}]')", "JSON"),
+        ("print('* apps  stable  true')", "decorated rows"),
+        ("pass", "no output"),
+    ):
+        fake_codex.write_text(output + "\n", encoding="utf-8")
+        check(f"codex features: {label} keeps every --disable",
+              council.codex_features([sys.executable, str(fake_codex)], Path(tmp)) is None)
+    check("codex features: a failed listing is not cached", not council._codex_features)
     fake_codex.write_text(
-        "print('apps      stable  true')\nprint('plugins   stable  true')\n", encoding="utf-8"
+        "print('apps      stable  true')\nprint('plugins   under development  false')\nprint('guardianv2.thread_context  removed  false')\n", encoding="utf-8"
     )
     check("codex features are read from features list",
-          council.codex_features([sys.executable, str(fake_codex)], Path(tmp)) == {"apps", "plugins"})
+          council.codex_features([sys.executable, str(fake_codex)], Path(tmp)) == {"apps", "plugins", "guardianv2.thread_context"})
     try:
         council.codex_mcp_off([sys.executable, "-c", "import sys; sys.exit(1)"], Path(tmp))
         check("codex MCP servers: a failed listing stops Codex", False)

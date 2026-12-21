@@ -335,19 +335,29 @@ _mcp_off: dict[str, list[str]] = {}
 _mcp_off_lock = threading.Lock()
 
 
-_codex_features: dict[str, set[str] | None] = {}
+_codex_features: dict[str, set[str]] = {}
+# One `codex features list` row: name, stage (which may have spaces), default.
+FEATURE_ROW_RE = re.compile(r"([a-z0-9_.-]+)\s+\S.*?\s+(?:true|false)")
 
 
 def codex_features(base: list[str], cwd: Path) -> set[str] | None:
-    """The feature names this Codex knows, or None when it cannot list them."""
+    """The feature names this Codex knows, or None when it cannot list them.
+
+    The result decides which --disable flags to drop, and dropping one turns a safeguard
+    off, so it fails closed: output with any row that does not look like a feature row
+    gives None, which keeps every flag. Only a good listing is cached.
+    """
     with _mcp_off_lock:
         if base[-1] not in _codex_features:
             try:
                 text = run_cmd(base + ["features", "list"], cwd, timeout=60).decode("utf-8", "replace")
-                names = {line.split()[0] for line in text.splitlines() if line.strip()}
-                _codex_features[base[-1]] = names or None
             except CouncilError:
-                _codex_features[base[-1]] = None
+                return None
+            rows = [line.strip() for line in text.splitlines() if line.strip()]
+            matches = [FEATURE_ROW_RE.fullmatch(row) for row in rows]
+            if not rows or not all(matches):
+                return None
+            _codex_features[base[-1]] = {m.group(1) for m in matches if m}
         return _codex_features[base[-1]]
 
 
