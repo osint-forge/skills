@@ -29,7 +29,9 @@ Optional members, run with `--members <key>` or a preset:
 | `minimax` | MiniMax M4 | `opencode` | `opencode-go/minimax-m4` | minimax |
 
 Native reviewers, each CLI's own review command instead of the council prompt. They
-report in their own format with no score, and the agent reads them in full:
+report in their own format with no score, and the agent reads them in full.
+`claude-native` and `opencode-native` get a shell limited to git by text rules that a
+prompt-injected reviewer can get around, so run them on trusted code only:
 
 | Key | Runs | CLI | Default model | Provider |
 |---|---|---|---|---|

@@ -851,7 +851,7 @@ effort = "low"
     merge_base = json.loads((out / "session.json").read_text(encoding="utf-8"))["merge_base"]
     check("native member runs despite its provider being excluded, unscored",
           code == 0 and round11["native"]["status"] == "native" and round11["native"]["score"] is None, (round11, stderr))
-    check("native member diffs against the merge base", merge_base and merge_base in native_answer, native_answer)
+    check("native member gets the merge base as {base}", merge_base and merge_base in native_answer, native_answer)
     shown = subprocess.run(["git", "diff", "--name-only", merge_base], cwd=checkout, capture_output=True, text=True).stdout.split()
     check("the worktree's git diff shows the new untracked file", "new.py" in shown, shown)
     check("native labels are not parsed as council findings", round11["native"]["findings"] == [], round11["native"])

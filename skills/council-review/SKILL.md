@@ -164,7 +164,9 @@ later rather than deleting by hand.
 Members run inside the reviewed code, which may try to instruct them. Each runs with
 only read tools and none of the user's MCP servers, except Codex, which may run
 commands (tests, scripts) from the reviewed code in its read-only sandbox, and the
-native members, whose shell runs read-only git subcommands. Some CLIs
+native members, whose shell runs git. The git rules of `claude-native` and
+`opencode-native` match command text, so a prompt-injected reviewer can get around them
+to read or write files outside the worktree: run those two on trusted code only. Some CLIs
 load project config or plugins from the checkout (see `references/cli-models.md`).
 Codex does not run when the script cannot switch off its MCP servers; tell the user the
 error rather than working around it. For a PR from an untrusted

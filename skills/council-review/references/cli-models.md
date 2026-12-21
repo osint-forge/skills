@@ -216,14 +216,20 @@ reviews the checkout against `{base}`, the commit the change branched from (`pre
 records it; for a PR it fetches the base branch). Their answers keep their own format,
 get status `native` and no score, and the host reads them in full.
 
-- They need git, so each opens the shell to read-only git subcommands only (`diff`,
-  `show`, `log`, `blame`, `rev-parse`, `merge-base`, `status`, `ls-files`, `cat-file`)
-  and denies git options that write a file or run a program (`--output`, `--open...`,
-  `--ext-diff`, `--textconv`, `--filters`) or read outside the repository (`--no-index`,
-  `--contents`). `git grep` is left out: its pager option `-O` can hide in bundled short
-  flags (`-inO<program>`). Tested: other commands, `git difftool`, pipes and redirection
-  are denied. An external diff or textconv driver set in your own git config still
-  runs, as in any `git diff` you run yourself.
+- **Trusted code only for `claude-native` and `opencode-native`.** They need git, so
+  each opens the shell to read-only git subcommands (`diff`, `show`, `log`, `blame`,
+  `rev-parse`, `merge-base`, `status`, `ls-files`, `cat-file`) and denies options that
+  write a file, run a program or read outside the repository (`--output`, `--open...`,
+  `--ext-diff`, `--textconv`, `--filters`, `--no-index`, `--contents`). These rules
+  match command text, not the arguments git receives, so they stop an honest reviewer's
+  mistakes but not a prompt-injected one: git accepts abbreviated options (`--con` for
+  `--contents`), reads files outside the repository when a path points there (implicit
+  `--no-index`), and the shell joins quoted pieces (`--o''utput=` is `--output=`).
+  Tested on 2026-12-21: through OpenCode all three worked, including writing a file;
+  through Claude Code the abbreviation worked. Do not run them on a PR from an author
+  you do not trust. `codex-native` keeps Codex's OS-level read-only sandbox. `git grep`
+  is left out: its pager option `-O` can hide in bundled short flags. An external diff
+  or textconv driver set in your own git config still runs, as in any `git diff`.
 - Claude: `--setting-sources ""` loads no settings file, so your allow rules do not
   reach Bash; Claude Code still allows plain read-only commands such as `echo`. The
   JSON reports the cost but no tokens for a slash command.

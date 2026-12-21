@@ -293,8 +293,11 @@ effort = { low = "#low", medium = "#medium", high = "#high", xhigh = "#xhigh", m
 # They diff the checkout against {base}, the commit the change branched from, so they
 # need git in the shell: each allows only read-only git subcommands (no git grep, whose
 # pager option can hide in bundled short flags) and denies git options that write a
-# file or run a program. --exclude-provider drops them like any member, unless you name
-# one in --members: the host excludes its own opinion, not its harness's review command.
+# file or run a program. Those rules match command text, so abbreviated options, quoted
+# pieces and paths outside the repository get around them: claude-native and
+# opencode-native are for trusted code only (see cli-models.md). Codex keeps its sandbox.
+# --exclude-provider drops them like any member, unless you name one in --members: the
+# host excludes its own opinion, not its harness's review command.
 
 [members.claude-native]
 label = "Claude /code-review (Claude Code)"
