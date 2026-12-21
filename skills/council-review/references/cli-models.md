@@ -98,8 +98,8 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
   and the token usage from the `turn.completed` event.
 - Authenticate with `codex login`. Codex applies a project's `.codex/` config only to
   trusted projects, and the throwaway worktree is not trusted.
-- `codex review` is not used because it selects the configured review model, not the
-  member's model.
+- The `codex` member does not use `codex review`, which has its own method and format; the
+  optional `codex-native` member does (see Native reviewers below).
 
 ## Antigravity: Gemini 4 Neon
 
@@ -206,6 +206,38 @@ DeepSeek member, with the same flags and caveats, and each has its own provider 
 adds an independent opinion. They use the `opencode-go` subscription. Variants per model
 are in the effort table above.
 
+## Native reviewers (optional)
+
+`claude-native`, `codex-native` and `opencode-native` run each CLI's own review command
+instead of the council prompt: Claude Code's `/code-review <level>`, `codex exec review
+--base <commit>` and OpenCode's built-in `/review` (not in `--help`). Run them with
+`--preset native`, or name them in `--members` next to the scored members. Each
+reviews the checkout against `{base}`, the commit the change branched from (`prepare`
+records it; for a PR it fetches the base branch). Their answers keep their own format,
+get status `native` and no score, and the host reads them in full.
+
+- They need git, so each opens the shell to read-only git subcommands only (`diff`,
+  `show`, `log`, `blame`, `rev-parse`, `merge-base`, `status`, `ls-files`, `cat-file`)
+  and denies git options that write a file or run a program (`--output`, `--open...`,
+  `--ext-diff`, `--textconv`, `--filters`) or read outside the repository (`--no-index`,
+  `--contents`). `git grep` is left out: its pager option `-O` can hide in bundled short
+  flags (`-inO<program>`). Tested: other commands, `git difftool`, pipes and redirection
+  are denied. An external diff or textconv driver set in your own git config still
+  runs, as in any `git diff` you run yourself.
+- Claude: `--setting-sources ""` loads no settings file, so your allow rules do not
+  reach Bash; Claude Code still allows plain read-only commands such as `echo`. The
+  JSON reports the cost but no tokens for a slash command.
+- Codex: review mode keeps the read-only sandbox and the MCP lockdown of the `codex`
+  member, but runs `review_model` from your config, so the member sets it. It cannot
+  take custom instructions together with `--base`, and reports zero tokens.
+- OpenCode: the plan agent's shell takes the allow-list in `OPENCODE_CONFIG_CONTENT`;
+  it checks each part of a chained command.
+- New files reach `git diff <base>` because `prepare` marks them intent-to-add in the
+  throwaway worktree. With `--in-place`, the user's index is left alone, so native
+  members do not see untracked files, and for a PR they also see local edits.
+- Copilot's `/review` and `/security-review` exist but are untested in `-p` mode.
+  Antigravity and Cursor have no review command.
+
 ## Adding a member
 
 Add a `[members.<key>]` table to `members.toml` (or a copy passed with `--config`):
@@ -217,7 +249,8 @@ provider = "example"
 command = "example"
 model = "example-large"
 default = false          # run only with --members example
-prompt = "stdin"         # or "launcher" with {launcher} in args
+prompt = "stdin"         # or "launcher" with {launcher} in args; "none" with native = true
+                         # for a CLI's own review command ({base} is the change's base commit)
 output = "stdout"        # or "file" with {final} in args
 stdout = "text"          # or "json" / "jsonl" when the CLI prints JSON
 usage = "claude"         # optional: which JSON shape holds token usage (see members.toml)

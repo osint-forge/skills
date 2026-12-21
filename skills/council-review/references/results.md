@@ -5,8 +5,11 @@
 
 ## Exit codes
 
-- `0`: at least one usable review. For `check`: every member answered.
-- `2`: no usable review. For `check`: at least one member failed.
+- `0`: at least one usable review. For `check`: every member answered, and every native
+  member's CLI was found (a native member gets no test prompt; check the plain member
+  of the same CLI for its sign-in).
+- `2`: no usable review. For `check`: at least one member failed or a native member's
+  CLI is missing.
 - `3`: a member changed the reviewed checkout (listed in `worktree_changed`). Unless you
   used `--in-place`, that was the throwaway worktree, so your work is safe, but treat
   that member's review with suspicion.
@@ -15,7 +18,9 @@
 
 Per member:
 
-- `status`: `ok`, `unparsed`, `error`, `timeout` or `missing`.
+- `status`: `ok`, `unparsed`, `error`, `timeout` or `missing`, or `native` for a native
+  member's answer (its CLI's own review: no verdict, score or parsed findings; read
+  `<key>.md` in full). A native member always runs again under `--skip-approved`.
 - `verdict` and `score`, when the member's answer gave them in a form the script parses.
 - `findings`: parsed findings with `severity`, `file`, `line`, `claim` and `fix`.
 - `elapsed_s`: wall time.
@@ -43,7 +48,8 @@ many members raised them. Grouping is mechanical: two members at the same line m
 describe different bugs, and one bug may be reported at two places. Use it to find
 agreement quickly, then verify each claim. When one file's findings span several rows,
 a "By file" table follows with the members per file, because a finding about a whole
-file (a stray log, say) is often reported at different lines.
+file (a stray log, say) is often reported at different lines. A "Native reviews" list
+at the end points at each native member's answer, which is not in the table.
 
 ## scores.md
 
@@ -52,7 +58,8 @@ effort. Report it unchanged. A "Usage" table follows with each member's tokens a
 summed over all rounds, as each CLI reports them; CLIs count differently, so compare
 sizes, not exact numbers. With `--target N`, it ends with whether every member of the
 latest round scored at least N; a member without a score has not met it, and members
-skipped by `--skip-approved` are listed with the score they approved with.
+skipped by `--skip-approved` are listed with the score they approved with. Native
+members do not count toward the target, and a round of only native members meets none.
 
 ## Score scale
 

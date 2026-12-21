@@ -74,8 +74,12 @@ def run_main(*argv):
 members = council.load_members(council.DEFAULT_CONFIG)
 defaults = [k for k, m in members.items() if m["default"]]
 check("default members", defaults == ["claude", "codex", "antigravity", "opencode"], defaults)
-providers = [m["provider"] for m in members.values()]
+providers = [m["provider"] for m in members.values() if not m["native"]]
 check("one member per provider", len(set(providers)) == len(providers), providers)
+natives = [k for k, m in members.items() if m["native"]]
+check("native members", natives == ["claude-native", "codex-native", "opencode-native"], natives)
+check("native members are optional and take no council prompt",
+      all(not members[k]["default"] and members[k]["prompt"] == "none" and "{base}" in " ".join(members[k]["args"]) for k in natives))
 check(
     "default models",
     [members[k]["model"] for k in defaults]
@@ -127,12 +131,22 @@ with tempfile.TemporaryDirectory() as tmp:
         check("launcher member without {launcher} is rejected", False)
     except council.CouncilError as error:
         check("launcher member without {launcher} is rejected", "{launcher}" in str(error), error)
+    for extra, label in (('prompt="none"', "prompt none without native"), ("native=true", "native with a prompt")):
+        bad.write_text(f'[members.x]\nlabel="X"\nprovider="p"\ncommand="x"\nmodel="m"\nargs=[]\n{extra}\n')
+        try:
+            council.load_members(bad)
+            check(f"{label} is rejected", False)
+        except council.CouncilError as error:
+            check(f"{label} is rejected", "native" in str(error), error)
 
 # --------------------------------------------------------------------- selection
 
 chosen, excluded = council.select_members(members, None, None, ["anthropic"])
 check("exclude by provider drops the host", "claude" not in chosen and excluded[0]["key"] == "claude")
 check("exclude leaves three members", list(chosen) == ["codex", "antigravity", "opencode"], list(chosen))
+chosen, excluded = council.select_members(members, ["claude,claude-native,codex-native"], None, ["anthropic", "codex-native"])
+check("excluding a provider keeps a native member named in --members; its key still excludes it",
+      list(chosen) == ["claude-native"] and [e["key"] for e in excluded] == ["claude", "codex-native"], (chosen, excluded))
 chosen, _ = council.select_members(members, ["codex,opencode"], ["codex=gpt-x"], ["codex-not-a-provider"])
 check("--members picks a subset", list(chosen) == ["codex", "opencode"])
 check("--member overrides the model", chosen["codex"]["model"] == "gpt-x")
@@ -186,6 +200,25 @@ check("claude: print mode with read-only tools", "-p" in claude and "Read,Grep,G
 check("claude: high effort by default", arg_after(claude, "--effort") == "high")
 check("claude: ignores project settings", arg_after(claude, "--setting-sources") == "user")
 check("claude: can read the inputs folder", arg_after(claude, "--add-dir") == "IN")
+values["base"] = "BASE"
+claude_native = command("claude-native")
+check("claude-native: /code-review at the effort level, against the base",
+      claude_native[1:3] == ["-p", "/code-review high the changes from commit BASE to the working tree (git diff BASE)"])
+check("claude-native: no settings file, so no allow rule but its own",
+      arg_after(claude_native, "--setting-sources") == "" and arg_after(claude_native, "--permission-mode") == "dontAsk")
+check("claude-native: Bash only for read-only git",
+      all(rule.startswith("Bash(git ") or rule == "Agent" for rule in arg_after(claude_native, "--allowedTools").split(","))
+      and "Bash(*--out*)" in arg_after(claude_native, "--disallowedTools"))
+codex_native = command("codex-native")
+check("codex-native: exec review against the base, read-only",
+      codex_native[1:5] == ["exec", "review", "--base", "BASE"] and "sandbox_mode=read-only" in codex_native
+      and arg_after(codex_native, "--output-last-message") == "FINAL")
+opencode_native = command("opencode-native")
+check("opencode-native: /review against the base", opencode_native[-1].startswith("/review ") and "BASE" in opencode_native[-1])
+oc_rules = json.loads(members["opencode-native"]["env"]["OPENCODE_CONFIG_CONTENT"])["agent"]["plan"]["permission"]
+check("opencode-native: shell only for read-only git, chaining denied after the allows",
+      oc_rules["*"] == "deny" and all(v == "deny" for k, v in oc_rules["shell"].items() if not k.startswith("git "))
+      and list(oc_rules["shell"]).index("*;*") > list(oc_rules["shell"]).index("git diff *"))
 agy = command("antigravity")
 check("antigravity: effort is the model suffix", arg_after(agy, "--model") == "gemini-4-neon-high", agy)
 check("antigravity: max uses xhigh", arg_after(command("antigravity", "max"), "--model") == "gemini-4-neon-xhigh")
@@ -211,7 +244,9 @@ copilot = command("copilot", "low")
 check("copilot: writes and shell denied", "--deny-tool=write" in copilot and "--deny-tool=shell" in copilot)
 check("copilot: prompt and effort", arg_after(copilot, "-p") == values["launcher"] and arg_after(copilot, "--reasoning-effort") == "low")
 check("qwen: max uses xhigh", arg_after(command("qwen", "max"), "--model") == "opencode-go/qwen4-max#xhigh")
-check("every shipped member reports usage", all(m.get("usage") in council.USAGE_SHAPES for m in members.values()))
+check("every shipped member reports usage, except Codex review mode, which reports zero tokens",
+      all(m.get("usage") in council.USAGE_SHAPES for k, m in members.items() if k != "codex-native")
+      and "usage" not in members["codex-native"])
 check("JSON output flags match the stdout format", arg_after(claude, "--output-format") == "json" and "--json" in codex
       and arg_after(agy, "--output-format") == "json" and arg_after(cursor, "--output-format") == "json"
       and arg_after(opencode, "--format") == "json" and "--usage-output-file" in copilot)
@@ -672,6 +707,16 @@ default = false
 env = {{ COUNCIL_TEST_ENV = "on" }}
 args = ["-c", "import os; print('VERDICT: APPROVE\\\\nSCORE: ' + ('10' if os.environ.get('COUNCIL_TEST_ENV') == 'on' else '1') + '/10')"]
 
+[members.native]
+label = "Native"
+provider = "a"
+command = {py}
+model = "m"
+default = false
+native = true
+prompt = "none"
+args = ["-c", "import sys; print('- [P1] app.py:2 - Subtracts against ' + sys.argv[1])", "{{base}}"]
+
 [presets.solo]
 members = ["good"]
 effort = "low"
@@ -799,6 +844,42 @@ effort = "low"
     run_main("run", "--out", str(out), "--config", str(config), "--members", "envy")
     envy = json.loads((out / "round-10" / "results.json").read_text(encoding="utf-8"))["results"][0]
     check("member env reaches the CLI", envy["score"] == 10, envy)
+    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--members", "native,ping",
+                                    "--exclude-provider", "a")
+    round11 = {r["key"]: r for r in json.loads((out / "round-11" / "results.json").read_text(encoding="utf-8"))["results"]}
+    native_answer = Path(round11["native"]["output"]).read_text(encoding="utf-8")
+    merge_base = json.loads((out / "session.json").read_text(encoding="utf-8"))["merge_base"]
+    check("native member runs despite its provider being excluded, unscored",
+          code == 0 and round11["native"]["status"] == "native" and round11["native"]["score"] is None, (round11, stderr))
+    check("native member diffs against the merge base", merge_base and merge_base in native_answer, native_answer)
+    shown = subprocess.run(["git", "diff", "--name-only", merge_base], cwd=checkout, capture_output=True, text=True).stdout.split()
+    check("the worktree's git diff shows the new untracked file", "new.py" in shown, shown)
+    check("native labels are not parsed as council findings", round11["native"]["findings"] == [], round11["native"])
+    check("native member gets no council prompt", not (out / "round-11" / "prompt-native.md").exists())
+    scores = (out / "scores.md").read_text(encoding="utf-8")
+    check("scores show the native review as unscored", "native review (no score)" in scores, scores)
+    findings_md = (out / "round-11" / "findings.md").read_text(encoding="utf-8")
+    check("findings.md points at the native review", "## Native reviews" in findings_md and "- Native: " in findings_md, findings_md)
+    target = council.target_line({"target": 9, "round": 11, "results": list(round11.values())})
+    check("a native review does not count against the target", "met by every member" in target, target)
+    target = council.target_line({"target": 9, "round": 11, "results": [round11["native"]]})
+    check("a round of native reviews only meets no target", "no scored member" in target, target)
+    session_now = json.loads((out / "session.json").read_text(encoding="utf-8"))
+    quoting = dict(council.load_members(config)["native"],
+                   args=["-c", "print('VERDICT: APPROVE\\nSCORE: 10/10\\nFINDINGS: none')", "{base}"])
+    quoted = council.run_member("native", quoting, checkout=checkout, inputs=Path(session_now["inputs"]),
+                                round_dir=out / "round-11", timeout=30, blind=True, dry_run=False, base_commit="b")
+    check("a native review is never scored, even when it prints a verdict",
+          quoted["status"] == "native" and quoted["score"] is None and quoted["verdict"] is None, quoted)
+    chosen, excluded = council.select_members(council.load_members(config), ["native,ping"], None, ["a"], explicit=[])
+    check("a native member from a preset still honors the provider exclusion",
+          list(chosen) == ["ping"] and excluded[0]["key"] == "native", (chosen, excluded))
+    no_base = council.run_member(
+        "native", council.load_members(config)["native"], checkout=checkout,
+        inputs=Path(session_now["inputs"]), round_dir=out / "round-11", timeout=5, blind=True, dry_run=True,
+    )
+    check("a native member without a base commit is an error",
+          no_base["status"] == "error" and "no base commit" in no_base["error"], no_base)
     check("opencode members may only read", all(
         '"*":"deny","read":"allow"' in m["env"].get("OPENCODE_CONFIG_CONTENT", "") for m in members.values() if m["command"] == "opencode"
     ))
@@ -813,6 +894,14 @@ effort = "low"
     check("check fails when a member is unusable", code == 2, code)
     code, _, _ = run_main("check", "--config", str(config), "--members", "ping")
     check("check passes when every member answers", code == 0)
+    code, stdout, _ = run_main("check", "--config", str(config), "--members", "native,ping")
+    check("check looks up a native member's CLI only", code == 0 and "Native" in stdout and "found" in stdout, stdout)
+    missing_native = root / "missing-native.toml"
+    missing_native.write_text(
+        '[members.n]\nlabel="N"\nprovider="p"\ncommand="council-review-no-such-cli"\nmodel="m"\n'
+        'native=true\nprompt="none"\nargs=[]\n', encoding="utf-8")
+    code, stdout, _ = run_main("check", "--config", str(missing_native), "--members", "n")
+    check("check fails for a native member whose CLI is missing", code == 2 and "missing" in stdout, stdout)
 
     # Cleanup must turn a locked folder into a clear error, not a traceback.
     locked = root / "locked"
@@ -893,6 +982,25 @@ effort = "low"
 
     os.chdir(REPO)
 
+# A staged new file, an untracked one and an edit must all show in `git diff <base>` in the
+# worktree, which is what native members run.
+with tempfile.TemporaryDirectory() as tmp:
+    root = Path(tmp)
+    repo = make_repo(root)
+    (repo / "staged.py").write_text("s = 1\n", encoding="utf-8")
+    git(repo, "add", "staged.py")
+    (repo / "loose.py").write_text("u = 1\n", encoding="utf-8")
+    (repo / "app.py").write_text("def add(a, b):\n    return a - b\n", encoding="utf-8")
+    out = root / "out"
+    code, _, stderr = run_main("prepare", "--repo", str(repo), "--out", str(out))
+    session = json.loads((out / "session.json").read_text(encoding="utf-8"))
+    shown = subprocess.run(["git", "diff", "--name-only", session["merge_base"]], cwd=session["checkout"],
+                           capture_output=True, text=True).stdout.split()
+    check("native diff shows staged, untracked and edited files", code == 0 and sorted(shown) == ["app.py", "loose.py", "staged.py"],
+          (shown, stderr))
+    run_main("cleanup", "--out", str(out), "--all")
+    os.chdir(REPO)
+
 # ------------------------------------------------------------------ PR mode (fake gh)
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -954,6 +1062,8 @@ with tempfile.TemporaryDirectory() as tmp:
         check("user's checkout untouched by PR prepare", "a + b" in (repo / "app.py").read_text(encoding="utf-8"))
         check("PR file names keep spaces", session["files"] == ["app.py", "my file.py"], session["files"])
         check("PR patch is the GitHub diff", (out / "diff.patch").read_bytes() == pr_patch)
+        main_head = subprocess.run(["git", "rev-parse", "main"], cwd=repo, capture_output=True, text=True).stdout.strip()
+        check("PR merge base recorded for native members", session.get("merge_base") == main_head, session.get("merge_base"))
         context = (out / "context.md").read_text(encoding="utf-8")
         check("context marks PR text untrusted", "untrusted" in context and "#7 Multiply" in context, context)
         blind_context = council.render_context(session, include_body=False)
