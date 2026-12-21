@@ -336,8 +336,15 @@ _mcp_off_lock = threading.Lock()
 
 
 _codex_features: dict[str, set[str]] = {}
-# One `codex features list` row: name, stage (which may have spaces), default.
-FEATURE_ROW_RE = re.compile(r"([a-z0-9_.-]+)\s+\S.*?\s+(?:true|false)")
+FEATURE_NAME_RE = re.compile(r"[a-z0-9_.-]+")
+
+
+def feature_name(row: str) -> str | None:
+    """The name from a `codex features list` row (name, stage that may have spaces, default)."""
+    words = row.split()
+    if len(words) >= 3 and words[-1] in ("true", "false") and FEATURE_NAME_RE.fullmatch(words[0]):
+        return words[0]
+    return None
 
 
 def codex_features(base: list[str], cwd: Path) -> set[str] | None:
@@ -354,10 +361,10 @@ def codex_features(base: list[str], cwd: Path) -> set[str] | None:
             except CouncilError:
                 return None
             rows = [line.strip() for line in text.splitlines() if line.strip()]
-            matches = [FEATURE_ROW_RE.fullmatch(row) for row in rows]
-            if not rows or not all(matches):
+            names = [feature_name(row) for row in rows]
+            if not rows or None in names:
                 return None
-            _codex_features[base[-1]] = {m.group(1) for m in matches if m}
+            _codex_features[base[-1]] = {name for name in names if name}
         return _codex_features[base[-1]]
 
 
