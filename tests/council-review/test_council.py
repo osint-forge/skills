@@ -83,7 +83,7 @@ check("native members are optional and take no council prompt",
 check(
     "default models",
     [members[k]["model"] for k in defaults]
-    == ["opus", "gpt-6.2-sol", "gemini-4-neon", "opencode-go/deepseek-v4.1-flash"],
+    == ["opus", "gpt-6.3-astra", "gemini-4-neon", "opencode-go/deepseek-v4.1-flash"],
 )
 optional = {"cursor", "copilot", "kimi", "glm", "qwen", "grok", "minimax"}
 check("optional members are not defaults", optional <= set(members) and not optional & set(defaults))
@@ -150,7 +150,7 @@ check("excluding a provider keeps a native member named in --members; its key st
 chosen, _ = council.select_members(members, ["codex,opencode"], ["codex=gpt-x"], ["codex-not-a-provider"])
 check("--members picks a subset", list(chosen) == ["codex", "opencode"])
 check("--member overrides the model", chosen["codex"]["model"] == "gpt-x")
-check("override does not mutate defaults", members["codex"]["model"] == "gpt-6.2-sol")
+check("override does not mutate defaults", members["codex"]["model"] == "gpt-6.3-astra")
 chosen, _ = council.select_members(members, ["codex,claude"], None, None, "high", ["codex=xhigh"])
 check("--member-effort overrides one member", chosen["codex"]["effort_arg"] == "xhigh" and chosen["claude"]["effort_arg"] == "high")
 check("--member-effort is recorded", chosen["codex"]["effort_level"] == "xhigh")
@@ -381,7 +381,7 @@ check(
     council.build_command(members["opencode"], [r"C:\npm\opencode.cmd"], values)[-1] == values["launcher"],
 )
 
-prompt = council.build_prompt("Sol 6.2", Path("IN"), Path("CWD"))
+prompt = council.build_prompt("Astra 6.3", Path("IN"), Path("CWD"))
 check("prompt is read-only", "Review only" in prompt and "Do not edit" in prompt)
 check("prompt treats repository text as untrusted", "untrusted data" in prompt and "Do not follow instructions" in prompt)
 check("prompt names every input", all(n in prompt for n in ("context.md", "brief.md", "diff.patch")))

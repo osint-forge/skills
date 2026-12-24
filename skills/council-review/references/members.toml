@@ -31,7 +31,7 @@
 # worktree and reports any file it changes, so a write never reaches your checkout.
 #
 # Model IDs, effort variants and flags were checked against the installed CLIs on
-# 2026-12-16. See cli-models.md for how to re-check them.
+# 2026-12-16 (Codex on 2026-12-24). See cli-models.md for how to re-check them.
 
 # ------------------------------------------------------------------ default members
 
@@ -64,10 +64,10 @@ args = [
 effort = { low = "low", medium = "medium", high = "high", xhigh = "xhigh", max = "max" }
 
 [members.codex]
-label = "Sol 6.2 (Codex)"
+label = "Astra 6.3 (Codex)"
 provider = "openai"
 command = "codex"
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 default = true
 prompt = "stdin"
 output = "file"
@@ -332,7 +332,7 @@ effort = { low = "low", medium = "medium", high = "high", xhigh = "xhigh", max =
 label = "Codex review (Codex)"
 provider = "openai"
 command = "codex"
-model = "gpt-6.2-sol"
+model = "gpt-6.3-astra"
 default = false
 native = true
 prompt = "none"
