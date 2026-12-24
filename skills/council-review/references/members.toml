@@ -31,7 +31,7 @@
 # worktree and reports any file it changes, so a write never reaches your checkout.
 #
 # Model IDs, effort variants and flags were checked against the installed CLIs on
-# 2026-12-16. See cli-models.md for how to re-check them.
+# 2026-12-16 (Codex on 2026-12-24). See cli-models.md for how to re-check them.
 
 # ------------------------------------------------------------------ default members
 

@@ -9,7 +9,7 @@ authentication, read-only behavior and caveats. Two ways to check members:
   code) and reports which CLIs, sign-ins and models actually answer.
 
 Model IDs, effort variants and CLI flags here and in `members.toml` were checked against
-the installed CLIs on 2026-12-16. They change often: when a member fails, re-check with
+the installed CLIs on 2026-12-16 (Codex on 2026-12-24). They change often: when a member fails, re-check with
 `check`, `agy models`, `opencode models` and `cursor-agent --list-models`.
 
 A CLI that is not on `PATH` is reported as `missing`. The council never falls back to
