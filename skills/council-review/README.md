@@ -12,7 +12,7 @@ Default members:
 | Key | Member | CLI | Default model | Provider |
 |---|---|---|---|---|
 | `claude` | Claude Opus | `claude` | `opus` | anthropic |
-| `codex` | Sol 6.2 | `codex` | `gpt-6.2-sol` | openai |
+| `codex` | Astra 6.3 | `codex` | `gpt-6.3-astra` | openai |
 | `antigravity` | Gemini 4 Neon | `agy` | `gemini-4-neon` (+ `-<effort>`) | google |
 | `opencode` | DeepSeek v4.1 Flash | `opencode` | `opencode-go/deepseek-v4.1-flash` | deepseek |
 
@@ -36,7 +36,7 @@ prompt-injected reviewer can get around, so run them on trusted code only:
 | Key | Runs | CLI | Default model | Provider |
 |---|---|---|---|---|
 | `claude-native` | `/code-review` | `claude` | `opus` | anthropic |
-| `codex-native` | `codex exec review` | `codex` | `gpt-6.2-sol` | openai |
+| `codex-native` | `codex exec review` | `codex` | `gpt-6.3-astra` | openai |
 | `opencode-native` | `/review` | `opencode` | `opencode-go/deepseek-v4.1-flash` | deepseek |
 
 Presets: `quick` (Codex and Claude at medium), `deep` (the default members at xhigh),
@@ -120,7 +120,7 @@ uv run scripts/council.py check --exclude-provider anthropic
 ```text
 --members claude,codex        subset of members (default: every default member)
 --preset quick                named member set and effort from the members file
---member codex=gpt-6.2-sol    override a member's model (repeatable)
+--member codex=gpt-6.3-astra  override a member's model (repeatable)
 --member-effort codex=xhigh   override one member's effort (repeatable)
 --effort high                 low, medium, high, xhigh or max for every member
 --exclude-provider anthropic  skip a provider or member key (repeatable); a native member

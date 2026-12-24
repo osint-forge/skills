@@ -69,9 +69,9 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
 - Install: see the Claude Code docs; authenticate by running `claude` once.
 - Exclude it with `--exclude-provider anthropic` when Claude is the host agent.
 
-## Codex: Sol 6.2
+## Codex: Astra 6.3
 
-- CLI: `codex`; model `gpt-6.2-sol`; reasoning with `-c model_reasoning_effort=<level>`,
+- CLI: `codex`; model `gpt-6.3-astra`; reasoning with `-c model_reasoning_effort=<level>`,
   which overrides your `~/.codex/config.toml`.
 - Prompt on stdin (`codex exec ... -`); the final answer is written with
   `--output-last-message`.
