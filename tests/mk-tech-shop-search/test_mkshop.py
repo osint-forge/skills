@@ -464,7 +464,9 @@ check("group --json FILE (swallowed input) reads it and writes JSON to stdout",
 # price validity windows (tri-state), through the fake clients
 now = _dt.datetime.now(_dt.timezone(_dt.timedelta(hours=2)))
 iso = lambda days: (now + _dt.timedelta(days=days)).replace(hour=23, minute=59, second=0, microsecond=0).isoformat()
-dm = lambda days: (now + _dt.timedelta(days=days)).strftime("%d.%m")
+def dm(days):  # mkshop adds the year when it is not the current one
+    day = now + _dt.timedelta(days=days)
+    return day.strftime("%d.%m" if day.year == now.year else "%d.%m.%Y")
 VAL = {"FAKE_VALID": f"neptun:1030={iso(1)};1031=null;1032=-/{iso(2)},setec:1003={iso(-1)};1004={iso(30)}",
        "FAKE_MEMBER": "neptun:1032=21490", "FAKE_MEMBER_COND": COND}
 rc, d, err, dt = js(A56, VAL)
