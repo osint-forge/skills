@@ -26,13 +26,14 @@ npx skills add osint-forge/skills --skill whats-next
 
 - Python 3.13+ and git.
 - [GitHub CLI](https://cli.github.com), signed in, for PRs, CI, issues and Dependabot
-  alerts. Without it, or on another host, those are listed as not checked.
+  alerts. Without it, or for a repository that is not on github.com, those are listed as not checked.
 
 ## Network and files
 
 `scripts/facts.py show` reads the local repository and asks GitHub through `gh`. It changes
 nothing.
 
-Your decisions are kept in `~/.agents/whats-next/<owner>--<repository>.md`, one line each.
+Your decisions are kept in `~/.agents/whats-next/`, one file per project
+(`<owner>--<repository>.md` for GitHub) and one line each.
 The file never enters the repository. All clones, worktrees and agents on this computer
 share it, and you can edit or delete it. Set `WHATS_NEXT_DIR` to keep these files elsewhere.
