@@ -473,6 +473,12 @@ uninstalled = council.target_line({"target": 9, "round": 1, "results": [
     {"label": "B", "status": "missing", "score": None, "verdict": None},
 ]})
 check("target: a member that never ran is not met", uninstalled.startswith("Target 9/10 not met") and "B (" in uninstalled, uninstalled)
+approving = {"key": "a", "label": "A", "status": "ok", "verdict": "APPROVE", "score": 10, "findings": [{"severity": "blocker"}]}
+contradictory = council.target_line({"target": 9, "round": 1, "results": [approving]})
+check("target: an approval that lists a blocker does not meet it",
+      contradictory == "Target 9/10 not met in round 1: A (10/10 APPROVE, but lists a blocker)", contradictory)
+nit_only = council.target_line({"target": 9, "round": 1, "results": [approving | {"findings": [{"severity": "nit"}]}]})
+check("target: an approval with nits meets it", "met by every member" in nit_only, nit_only)
 carried = council.target_line({"target": 8, "round": 3, "head": "b" * 40, "results": [
     {"label": "A", "status": "ok", "score": 9, "verdict": "APPROVE"},
 ], "skipped": [{"label": "S", "score": None, "verdict": "APPROVE", "round": 1, "head": "a" * 40}]})
@@ -945,7 +951,16 @@ effort = "low"
     (corrupt / "results.json").write_text("{trunc", encoding="utf-8")
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
     check("a corrupt results.json is a clear error", code == 1 and "cannot read" in stderr, stderr)
+    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--members", "good", "--round", "98")
+    check("a corrupt round does not stop a new one", code == 0 and "round 99 is left out" in stdout, (stdout, stderr))
+    check("the other rounds keep their scores", "| Round 98 |" in (out / "scores.md").read_text(encoding="utf-8"))
+    council.shutil.rmtree(out / "round-98")
     council.shutil.rmtree(corrupt)
+    session_text = (out / "session.json").read_text(encoding="utf-8")
+    (out / "session.json").write_text("{trunc", encoding="utf-8")
+    code, _, stderr = run_main("cleanup", "--out", str(out))
+    check("a corrupt session.json is a clear error", code == 1 and "prepare' again" in stderr, stderr)
+    (out / "session.json").write_text(session_text, encoding="utf-8")
     run_main("run", "--out", str(out), "--config", str(config), "--members", "envy")
     envy = json.loads((out / "round-10" / "results.json").read_text(encoding="utf-8"))["results"][0]
     check("member env reaches the CLI", envy["score"] == 10, envy)
@@ -993,7 +1008,9 @@ effort = "low"
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--max-parallel", "0")
     check("--max-parallel must be positive", code == 1 and "max-parallel" in stderr, stderr)
 
-    # check: a tiny prompt per member, outside any repository the user owns.
+    # check: a tiny prompt per member, outside any repository the user owns. A failed check
+    # keeps its folder, so these go under the test's own folder.
+    system_temp, tempfile.tempdir = tempfile.tempdir, str(root)
     code, stdout, _ = run_main("check", "--config", str(config), "--members", "ping,ghost")
     check("check reports each member", "Ping" in stdout and "ok" in stdout and "missing" in stdout, stdout)
     check("check fails when a member is unusable", code == 2, code)
@@ -1045,6 +1062,7 @@ effort = "low"
             check("check keeps the original error over a cleanup failure", str(error) == "boom", error)
     finally:
         council.run_members, council.remove_tree = real_run_members, real_remove_tree
+    tempfile.tempdir = system_temp
 
     # A changed file named like a credential is refused, tracked or not, unless allowed.
     secret_out = root / "secret-out"

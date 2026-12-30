@@ -1059,7 +1059,13 @@ def load_session(out: Path) -> dict:
     path = out / SESSION_FILE
     if not path.is_file():
         raise CouncilError(f"{path} not found; run 'council.py prepare' first")
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        session = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise CouncilError(f"cannot read {path}: {error}; run 'council.py prepare' again with the same --out") from error
+    if not isinstance(session, dict):
+        raise CouncilError(f"{path} is not a council session; run 'council.py prepare' again with the same --out")
+    return session
 
 
 def save_json(path: Path, payload: dict) -> None:
@@ -1391,21 +1397,35 @@ def round_number(out: Path, requested: int | None) -> int:
     return max(taken, default=0) + 1
 
 
+def contradiction(result: dict) -> str | None:
+    """The worst severity an approval lists although it means "no blocker or should", if any."""
+    if result.get("status") != "ok" or result.get("verdict") != "APPROVE":
+        return None
+    listed = {f.get("severity") for f in result.get("findings") or []}
+    return next((severity for severity in ("blocker", "should") if severity in listed), None)
+
+
 def score_cell(result: dict) -> str:
     if result["status"] in ("missing", "timeout", "error", "planned"):
         return result["status"]
     if result["status"] == "native":
         return "native review (no score)"
     score = "no score" if result["score"] is None else f"{result['score']}/10"
-    return f"{score} {result['verdict'] or '(unparsed)'}"
+    listed = contradiction(result)
+    return f"{score} {result['verdict'] or '(unparsed)'}" + (f", but lists a {listed}" if listed else "")
 
 
 def write_scores(out: Path) -> Path:
     found = []
     for path in out.glob("round-*/results.json"):
         if match := re.fullmatch(r"round-(\d+)", path.parent.name):
-            found.append((int(match.group(1)), path))
-    rounds = [json.loads(path.read_text(encoding="utf-8")) for _, path in sorted(found)]
+            found.append(int(match.group(1)))
+    rounds = []
+    for number in sorted(found):
+        try:
+            rounds.append(load_round(out, number)[1])
+        except CouncilError as error:  # a damaged round must not cost the others their scores
+            say(f"WARNING: round {number} is left out of scores.md: {error}")
     # One row per member, model and effort, so an override never inherits another row's scores.
     def row(result: dict) -> tuple[str, str, str]:
         return result["key"], result["model"], result.get("effort") or ""
@@ -1481,13 +1501,13 @@ def usage_table(rounds: list[dict], row, labels: dict) -> list[str]:
 
 def target_line(data: dict) -> str:
     """Whether every member of the round reached the target score; a member with no score never does,
-    including one whose CLI is not installed."""
+    including one whose CLI is not installed, nor does an approval that lists a blocker or should."""
     target = data["target"]
     shown = int(target) if float(target).is_integer() else target
     short = [
         f"{r['label']} ({score_cell(r)})"
         for r in data["results"]
-        if not r.get("native") and (r.get("score") is None or r["score"] < target)
+        if not r.get("native") and (r.get("score") is None or r["score"] < target or contradiction(r))
     ]
     skipped = data.get("skipped") or []
 
