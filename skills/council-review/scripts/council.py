@@ -1505,14 +1505,15 @@ def usage_table(rounds: list[dict], row, labels: dict) -> list[str]:
 
 
 def target_line(data: dict) -> str:
-    """Whether every member of the round reached the target score; a member with no score never does,
-    including one whose CLI is not installed, nor does an approval that lists a blocker or should."""
+    """Whether every member of the round reached the target score; a member that failed or gave no
+    score never does, including one whose CLI is not installed, nor does an approval that lists a blocker or should."""
     target = data["target"]
     shown = int(target) if float(target).is_integer() else target
     short = [
         f"{r['label']} ({score_cell(r)})"
         for r in data["results"]
-        if not r.get("native") and (r.get("score") is None or r["score"] < target or contradiction(r))
+        if not r.get("native")
+        and (r["status"] != "ok" or r.get("score") is None or r["score"] < target or contradiction(r))
     ]
     skipped = data.get("skipped") or []
 

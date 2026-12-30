@@ -477,6 +477,8 @@ approving = {"key": "a", "label": "A", "status": "ok", "verdict": "APPROVE", "sc
 contradictory = council.target_line({"target": 9, "round": 1, "results": [approving]})
 check("target: an approval that lists a blocker does not meet it",
       contradictory == "Target 9/10 not met in round 1: A (10/10 APPROVE, but lists a blocker)", contradictory)
+timed_out = council.target_line({"target": 9, "round": 1, "results": [approving | {"status": "timeout", "findings": []}]})
+check("target: a score from a run that timed out does not meet it", "not met" in timed_out, timed_out)
 nit_only = council.target_line({"target": 9, "round": 1, "results": [approving | {"findings": [{"severity": "nit"}]}]})
 check("target: an approval with nits meets it", "met by every member" in nit_only, nit_only)
 carried = council.target_line({"target": 8, "round": 3, "head": "b" * 40, "results": [
