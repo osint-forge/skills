@@ -2,13 +2,14 @@
 name: land-pr
 description: Take one GitHub pull request from its current state to merged - review it at a depth that fits the risk, fix what holds up, wait for CI, merge the reviewed commit, clean up and check the result. Use when the user says land, land it, land the PR, or asks in one request to review a PR and merge it once it is fine. Not for a review without a merge, for only opening a PR, or when nobody asked for a merge.
 license: MIT
-compatibility: Python 3.13+, git and a signed-in GitHub CLI (gh); talks to GitHub only. Risky changes also need the council-review skill.
+compatibility: Any OS and shell. Python 3.12+ (or uv), git and a signed-in GitHub CLI (gh); talks to GitHub only. Risky changes also need the council-review skill.
 ---
 
 # Land a PR
 
 `scripts/land.py` (next to this file) decides whether the PR can merge. Run it with
-`uv run` when available, otherwise `python3` (on Windows `python` or `py -3`). Never
+`uv run` when available, otherwise `python3` (on Windows `python` or `py -3`), from inside
+the PR's checkout, and quote its path when it contains spaces or backslashes. Never
 merge another way: it merges only the commit you reviewed and checks everything again
 first.
 

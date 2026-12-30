@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.13"
+# requires-python = ">=3.12"
 # dependencies = []
 # ///
 """Check, wait for, merge and clean up after one GitHub pull request.
@@ -70,10 +70,12 @@ def run(cmd: list[str], ok_codes: tuple[int, ...] = (0,)) -> subprocess.Complete
     exe = shutil.which(cmd[0])
     if not exe:
         raise LandError(f"{cmd[0]} is not installed")
+    # These make gh colour its JSON even when no terminal reads it.
+    env = {k: v for k, v in os.environ.items() if k.upper() not in ("GH_FORCE_TTY", "CLICOLOR_FORCE")}
     try:
         done = subprocess.run(
             [exe, *cmd[1:]], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
-            timeout=120, env=os.environ | {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"})
+            timeout=120, env=env | {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1", "NO_COLOR": "1"})
     except (OSError, subprocess.TimeoutExpired) as error:
         raise LandError(f"{' '.join(cmd[:3])}: {error}") from error
     if done.returncode not in ok_codes:
@@ -337,9 +339,24 @@ def merge_method(snap: dict, wanted: str | None) -> str:
 # --------------------------------------------------------------------- local git
 
 
+def real_host(host: str) -> str:
+    """The host an SSH name stands for, such as github.com for the alias "github.com-work"."""
+    try:
+        settings = run(["ssh", "-G", host]).stdout
+    except LandError:
+        return host.lower()
+    match = re.search(r"^hostname (\S+)", settings, re.M)
+    return (match[1] if match else host).lower()
+
+
 def matching_remote(snap: dict) -> str | None:
     """The remote for the PR's repository when the current folder is a checkout of it."""
-    if not shutil.which("git") or git("rev-parse", "--git-dir", ok_codes=(0, 128)).returncode:
+    if not shutil.which("git"):
+        return None
+    found = git("rev-parse", "--git-dir", ok_codes=(0, 128))
+    if "safe.directory" in found.stderr:  # common in containers; without this, unpushed work would go unnoticed
+        raise LandError(f"git does not trust this checkout: {plain(found.stderr)}")
+    if found.returncode:
         return None
     wanted = re.escape(f"{snap['owner']}/{snap['name']}")
     for line in git("config", "--get-regexp", r"^remote\..*\.url$", ok_codes=(0, 1)).stdout.splitlines():
@@ -347,9 +364,12 @@ def matching_remote(snap: dict) -> str | None:
         if not re.search(rf"[/:]{wanted}(\.git)?/?$", url, re.I):
             continue
         host = re.match(r"(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)[:/]", url, re.I)
-        # An SSH alias such as "github-work" has no dot and may stand for any host.
-        if host and "." in host[1] and not f".{host[1].lower()}".endswith(f".{snap['host'].lower()}"):
-            continue
+        if host:
+            ssh = not re.match(r"(?!ssh|git\+ssh)[a-z+]+://", url, re.I) and re.fullmatch(r"\w[\w.-]+", host[1])
+            name = real_host(host[1]) if ssh else host[1].lower()
+            # A name without a dot that SSH does not know may still stand for any host.
+            if "." in name and not f".{name}".endswith(f".{snap['host'].lower()}"):
+                continue
         return key.removeprefix("remote.").removesuffix(".url")
     return None
 
@@ -529,6 +549,11 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8", errors="replace")
+    if sys.version_info < (3, 12):
+        print("error: Python 3.12 or newer is needed; 'uv run' downloads one", file=sys.stderr)
+        return EXIT_ERROR
+    # Windows looks in the current folder first, so a repository could supply its own "gh" or "git".
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     for name, action in (("status", cmd_status), ("wait", cmd_wait), ("merge", cmd_merge), ("cleanup", cmd_cleanup)):
@@ -556,6 +581,9 @@ def main(argv: list[str] | None = None) -> int:
         return args.action(args)
     except LandError as error:
         print(f"error: {error}", file=sys.stderr)
+        return EXIT_ERROR
+    except json.JSONDecodeError as error:
+        print(f"error: gh gave an answer that is not JSON: {error}", file=sys.stderr)
         return EXIT_ERROR
 
 

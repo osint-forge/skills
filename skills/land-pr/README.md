@@ -40,7 +40,8 @@ npx skills add osint-forge/skills --skill land-pr --skill council-review
 
 ## Requirements
 
-- Python 3.13+ and git.
+- Windows, macOS or Linux, with any shell.
+- Python 3.12+ and git. With [uv](https://docs.astral.sh/uv/), `uv run` downloads Python when needed.
 - [GitHub CLI](https://cli.github.com), signed in with write access to the repository.
 
 ## Network and files

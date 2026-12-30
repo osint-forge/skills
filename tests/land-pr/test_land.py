@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # /// script
-# requires-python = ">=3.13"
+# requires-python = ">=3.12"
 # dependencies = []
 # ///
 """Offline tests for the land-pr script: a fake gh, and real git in temporary folders."""
@@ -11,6 +11,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -418,13 +419,24 @@ def test_local(root):
     git(repo, "branch", "-D", "fix")
 
     where = {"owner": "o", "name": "r", "host": "github.com"}
+    real_run = land.run
+    aliases = {"github.com-work": "github.com", "github-443": "ssh.github.com", "github-lab": "git.corp.example"}
+
+    def fake_ssh(cmd, *rest):
+        if cmd[0] != "ssh":
+            return real_run(cmd, *rest)
+        return subprocess.CompletedProcess(cmd, 0, f"user git\nhostname {aliases.get(cmd[-1], cmd[-1])}\n", "")
+
+    land.run = fake_ssh
     for url, expected in (
         ("https://github.com/O/r.git", True), ("git@github.com:o/r.git", True), ("git@github-work:o/r", True),
+        ("git@github.com-work:o/r.git", True), ("github-443:o/r", True), ("git@github-lab:o/r", False), ("https://github.com-work/o/r", False),
         ("ssh://git@ssh.github.com:443/o/r.git", True), ("https://gitlab.com/o/r.git", False),
         ("https://notgithub.com/o/r", False), ("https://github.com/x/o/r2", False),
     ):
         git(repo, "remote", "set-url", "origin", url)
         check(f"remote {url} {'matches' if expected else 'does not match'}", bool(land.matching_remote(where)) == expected)
+    land.run = real_run
     git(repo, "remote", "set-url", "origin", remote.as_posix())
 
     hub, head = merged_branch()
@@ -449,6 +461,44 @@ def test_local(root):
     check("cleanup outside a checkout is an error", code == 2 and "checkout of o/r" in out, (code, out))
 
 
+def test_environment(root):
+    """Settings of the user's machine that must not change what the script sees."""
+    folder = root / "planted"
+    folder.mkdir()
+    git(folder, "init", "-q")
+    script = "import os; print(sorted(k for k in os.environ if k in ('GH_FORCE_TTY', 'CLICOLOR_FORCE', 'NO_COLOR')))"
+    os.environ |= {"GH_FORCE_TTY": "1", "CLICOLOR_FORCE": "1"}
+    try:
+        out = land.run([sys.executable, "-c", script]).stdout.strip()
+    finally:
+        del os.environ["GH_FORCE_TTY"], os.environ["CLICOLOR_FORCE"]
+    check("colours are never forced on gh", out == "['NO_COLOR']", out)
+
+    if os.name == "nt":
+        for name in ("gh", "git"):
+            (folder / f"{name}.cmd").write_text("@echo planted>ran.txt\n", encoding="utf-8")
+        env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
+        env["PATH"] = str(Path(shutil.which("git")).parent)  # without gh, so nothing reaches GitHub
+        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "status", "7"], cwd=folder, env=env, capture_output=True, text=True)
+        check("a program inside the project is never run",
+              done.returncode == 2 and "gh is not installed" in done.stderr and not (folder / "ran.txt").exists(), done)
+
+    land.gh = lambda *args: "\x1b[1;37m{"
+    out = io.StringIO()
+    with contextlib.redirect_stderr(out):
+        code = land.main(["status", "7"])
+    check("an unreadable answer is an error, not a crash", code == 2 and "not JSON" in out.getvalue(), (code, out.getvalue()))
+
+    real = land.git
+    refused = subprocess.CompletedProcess([], 128, "", "fatal: detected dubious ownership\n\tgit config --global --add safe.directory /r")
+    land.git = lambda *args, **kwargs: refused
+    try:
+        code, out = call(FakeGitHub(), "status", "7", "--admin")
+    finally:
+        land.git = real
+    check("a checkout git does not trust is reported, not skipped", code == 2 and "safe.directory" in out, (code, out))
+
+
 def main():
     start = os.getcwd()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
@@ -459,6 +509,7 @@ def main():
             test_people()
             test_merge_and_wait()
             test_local(root)
+            test_environment(root)
         finally:
             os.chdir(start)
     print(f"\n{fails} failure(s)")

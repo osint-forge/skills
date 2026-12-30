@@ -2125,6 +2125,8 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    # Windows looks in the current folder first, so a repository could supply its own "git" or "codex".
+    os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     args = build_parser().parse_args(argv)
     for flag in ("timeout", "max_parallel"):
         value = getattr(args, flag, None)
