@@ -505,7 +505,8 @@ with tempfile.TemporaryDirectory() as tmp:
     check("quota: the reset time is read",
           council.quota_error(agy, now) == ("quota reached, resets in 5h27m34s", "2026-01-01T05:27:34+00:00"), council.quota_error(agy, now))
     check("quota: no reset time", council.quota_error("You have exceeded your monthly quota (Request ID: x)", now) == ("quota reached", None))
-    check("quota: other errors are not quota errors", council.quota_error("error: model not found", now) is None)
+    check("quota: other errors are not quota errors",
+          not any(council.quota_error(e, now) for e in ("error: model not found", "RESOURCE_EXHAUSTED: server overloaded")))
 
     def quota_round(resets: datetime) -> tuple[list[str] | None, str]:
         limited = answer("a", None, status="error", verdict=None) | {"quota_resets_at": resets.isoformat()}
@@ -519,6 +520,7 @@ with tempfile.TemporaryDirectory() as tmp:
     current = datetime.now(timezone.utc)
     planned, shown = quota_round(current + timedelta(hours=1))
     check("retry: a member waiting for its quota is left out", planned == ["d"] and "not retrying A" in shown, (planned, shown))
+    check("retry: the hint keeps the model it ran with", "--members a --member a=m" in shown, shown)
     planned, shown = quota_round(current - timedelta(hours=1))
     check("retry: a member whose quota has reset is rerun", planned == ["a", "d"] and "not retrying" not in shown, (planned, shown))
 none_but = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\nNone of these block merge, but:\n")
@@ -855,7 +857,7 @@ effort = "low"
           and limited["status"] == "error" and limited.get("quota_resets_at"), (code, stdout, limited))
     code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
     limited = json.loads((out / "round-50" / "results.json").read_text(encoding="utf-8"))["results"][0]
-    check("--retry-failed waits for the quota", code == 0 and "not retrying Limited" in stdout and "attempts" not in limited, stdout)
+    check("--retry-failed waits for the quota; no usable review exits 2", code == 2 and "not retrying Limited" in stdout and "attempts" not in limited, stdout)
     council.shutil.rmtree(out / "round-50")
 
     # A ledger with decisions reaches reviewers, with the target and focus recorded.

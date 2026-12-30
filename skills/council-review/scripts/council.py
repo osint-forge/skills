@@ -857,7 +857,7 @@ def write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="")
 
 
-QUOTA_RE = re.compile(r"\bRESOURCE_EXHAUSTED\b|\bquota (?:reached|exceeded)\b|\bexceeded your (?:\w+ )?quota\b", re.I)
+QUOTA_RE = re.compile(r"\bquota (?:reached|exceeded)\b|\bexceeded your (?:\w+ )?quota\b", re.I)
 RESETS_RE = re.compile(r"\bresets in ((?:\d+[dhms])+)", re.I)
 
 
@@ -1664,8 +1664,10 @@ def plan_retry(args: argparse.Namespace, out: Path, session: dict) -> list[str] 
     failed = [r for r in data["results"] if r["status"] in FAILED_STATUSES]
     now = datetime.now(timezone.utc)
     for result in (r for r in failed if quota_wait(r, now)):
+        key, effort = result["key"], result.get("effort")
+        as_it_ran = f"--member {key}={result['model']}" + (f" --member-effort {key}={effort}" if effort else "")
         say(f"not retrying {result['label']}: its quota resets at {result['quota_resets_at']}; "
-            f"to run it anyway, use --round {number} --members {result['key']}")
+            f"to run it anyway, use --round {number} --members {key} {as_it_ran}")
     failed = [r for r in failed if not quota_wait(r, now)]
     if not failed:
         return None
@@ -1729,8 +1731,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     checkout, inputs, repo = Path(session["checkout"]), Path(session["inputs"]), Path(session["repo"])
     if args.retry_failed:
         if plan_retry(args, out, session) is None:
-            say(f"no failed members to rerun in round {load_round(out, args.round)[0]}; nothing to retry")
-            return EXIT_OK
+            number, data = load_round(out, args.round)
+            say(f"no failed members to rerun in round {number}; nothing to retry")
+            return EXIT_OK if any(r["status"] in ("ok", "native") for r in data["results"]) else EXIT_NO_REVIEWS
     elif args.skip_approved and args.round is not None:
         raise CouncilError("--skip-approved starts a new round; drop --round")
     elif args.round is not None and (out / f"round-{args.round}" / RESULTS_FILE).is_file():
