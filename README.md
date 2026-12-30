@@ -12,6 +12,7 @@ format, so it works in any agent that supports skills.
 | [`mk-tech-shop-search`](skills/mk-tech-shop-search/) | Search, compare and price-check products across 11 Macedonian online shops: Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace. |
 | [`council-review`](skills/council-review/) | Run a read-only multi-model review through Claude Code, Codex, Antigravity and OpenCode (optionally Cursor, Copilot and more OpenCode models), then verify findings, disagreements and scores. |
 | [`land-pr`](skills/land-pr/) | Take a GitHub PR to merged: a review that fits the risk, fixes, CI, a guarded merge of the reviewed commit, and cleanup. |
+| [`whats-next`](skills/whats-next/) | Answer "what next?" with one checked recommendation, or say that nothing is worth doing, and remember what you turned down. |
 
 The repository layout and test tooling support more skills; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
