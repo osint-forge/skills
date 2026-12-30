@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.13"
+# dependencies = []
+# ///
+"""Offline tests for the land-pr script: a fake gh, and real git in temporary folders."""
+
+import contextlib
+import copy
+import importlib.util
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+for stream in (sys.stdout, sys.stderr):
+    if hasattr(stream, "reconfigure"):
+        stream.reconfigure(encoding="utf-8")
+
+SCRIPT = Path(__file__).resolve().parents[2] / "skills" / "land-pr" / "scripts" / "land.py"
+spec = importlib.util.spec_from_file_location("land", SCRIPT)
+assert spec and spec.loader
+land = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(land)
+
+fails = 0
+HEAD = "a" * 40
+URL = "https://github.com/o/r/pull/7"
+
+
+def check(name, condition, info: object = ""):
+    global fails
+    print(("ok   " if condition else "FAIL ") + name + ("" if condition else f"  [{info}]"))
+    if not condition:
+        fails += 1
+
+
+def person(login, kind="User"):
+    return {"__typename": kind, "login": login}
+
+
+def thread(login, kind="User", resolved=False):
+    comment = {"url": "https://x.invalid/1", "body": "Please\nfix \x1b[31mthis", "author": person(login, kind)}
+    return {"isResolved": resolved, "path": "a.py", "line": 3, "comments": {"nodes": [comment]}}
+
+
+class FakeGitHub:
+    """Answers the gh calls land.py makes and records merges."""
+
+    def __init__(self):
+        self.pull = {
+            "number": 7, "url": URL, "title": "Fix it", "state": "OPEN", "isDraft": False, "headRefOid": HEAD,
+            "headRefName": "fix", "baseRefName": "main", "isCrossRepository": False, "mergeable": "MERGEABLE",
+            "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "changedFiles": 1, "additions": 2,
+            "deletions": 1, "author": {"login": "me"}, "mergeCommit": None, "reviewRequests": {"nodes": []},
+            "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+        }
+        self.repo = {
+            "visibility": "PUBLIC", "viewerPermission": "ADMIN", "squashMergeAllowed": True,
+            "mergeCommitAllowed": True, "rebaseMergeAllowed": True, "pullRequests": {"nodes": []},
+        }
+        self.checks = [{"name": "Test", "bucket": "pass", "workflow": "CI", "link": "https://x.invalid/2"}]
+        self.rules = [
+            {"type": "pull_request", "parameters": {"allowed_merge_methods": ["merge", "squash"]}},
+            {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Test"}]}},
+        ]
+        self.classic = None
+        self.merges = []
+        self.on_poll = None
+        self.queue = False
+
+    def __call__(self, *args):
+        if args[:2] == ("pr", "checks"):
+            if self.on_poll:
+                self.on_poll(self)
+            if not self.checks:
+                raise land.LandError("gh pr checks failed: no checks reported on the 'fix' branch")
+            return json.dumps(self.checks)
+        if args[:2] == ("pr", "view"):
+            return json.dumps({"url": URL, "state": self.pull["state"], "mergeCommit": self.pull["mergeCommit"]})
+        if args[:2] == ("pr", "merge"):
+            self.merges.append(args)
+            if not self.queue:
+                self.pull |= {"state": "MERGED", "mergeCommit": {"oid": "b" * 40}}
+            return ""
+        if args[:2] == ("api", "graphql"):
+            repo = copy.deepcopy(self.repo) | {"pullRequest": copy.deepcopy(self.pull)}
+            return json.dumps({"data": {"viewer": {"login": "me"}, "repository": repo}})
+        if "/rules/branches/" in args[-1]:
+            return json.dumps(self.rules)
+        if args[-1].endswith("/protection"):
+            if self.classic is None:
+                raise land.LandError("gh api failed: Not Found (HTTP 404)")
+            return json.dumps(self.classic)
+        raise AssertionError(args)
+
+
+def call(hub, *args):
+    land.gh = hub
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        code = land.main([*args])
+    return code, out.getvalue()
+
+
+def attempt(name, code, text, *flags, pull=None, repo=None, **fields):
+    """Try to merge a PR with these differences from a ready one; it must not merge unless code is 0."""
+    hub = FakeGitHub()
+    hub.pull |= pull or {}
+    hub.repo |= repo or {}
+    for key, value in fields.items():
+        setattr(hub, key, value)
+    got, out = call(hub, "merge", "7", "--head", HEAD, "--interval", "0", *flags)
+    check(name, got == code and text in out and bool(hub.merges) == (code == 0), (got, out, hub.merges))
+    return hub, out
+
+
+def test_gate():
+    hub, _ = attempt("only the approval is missing: merged with --admin", 0, "merged (squash, admin)", "--admin")
+    check("the merge is pinned to the reviewed commit",
+          hub.merges[0][3:] == ("--squash", "--match-head-commit", HEAD, "--admin"), hub.merges)
+    hub, _ = attempt("an approved PR merges", 0, "merged (squash)", "--admin",
+                     pull={"reviewDecision": "APPROVED", "mergeStateStatus": "CLEAN"})
+    check("--admin is left out when it is not needed", "--admin" not in hub.merges[0], hub.merges)
+    attempt("no --admin: the missing approval blocks", 1, "an approving review is required")
+    attempt("not an admin", 1, "you are not an admin", "--admin", repo={"viewerPermission": "WRITE"})
+    attempt("a new commit after the review", 1, "not the reviewed", "--admin", pull={"headRefOid": "c" * 40})
+    attempt("a draft", 1, "is a draft", "--admin", pull={"isDraft": True})
+    attempt("a closed PR", 1, "the PR is closed", "--admin", pull={"state": "CLOSED"})
+    attempt("a conflict", 1, "conflicts with main", "--admin", pull={"mergeable": "CONFLICTING"})
+    attempt("behind the base branch", 1, "behind main", "--admin", pull={"mergeStateStatus": "BEHIND"})
+    attempt("requested changes", 1, "requested changes", "--admin", "--bypass-confirmed",
+            pull={"reviewDecision": "CHANGES_REQUESTED"})
+    attempt("blocked for an unknown reason", 1, "does not know", "--admin", pull={"reviewDecision": "APPROVED"})
+    attempt("mergeability never settles", 8, "still working out", "--admin", pull={"mergeable": "UNKNOWN"})
+
+    def checks(*buckets):
+        return [{"name": n, "bucket": b, "workflow": "CI", "link": ""} for n, b in buckets]
+
+    attempt("a failed optional check", 1, "failed checks: Extra", "--admin", checks=checks(("Test", "pass"), ("Extra", "fail")))
+    attempt("a cancelled check", 1, "failed checks: Test", "--admin", checks=checks(("Test", "cancel")))
+    attempt("a running check", 8, "WAITING Test", "--admin", checks=checks(("Test", "pending")))
+    attempt("a required check that never started", 8, "Test (required, not started)", "--admin", checks=checks(("Other", "pass")))
+    attempt("a skipped check is fine", 0, "merged", "--admin", checks=checks(("Test", "pass"), ("Other", "skipping")))
+    attempt("no checks at all", 1, "no checks reported", "--admin", checks=[], rules=[])
+    attempt("a repository without CI", 0, "merged", "--admin", "--allow-no-checks", checks=[], rules=[])
+    attempt("--allow-no-checks does not excuse a required check", 8, "not started", "--admin", "--allow-no-checks", checks=[])
+    attempt("classic protection's required checks count", 8, "Old (required", "--admin", rules=[],
+            classic={"required_status_checks": {"contexts": ["Old"]}})
+    attempt("classic protection's signatures stop --admin", 1, "required_signatures", "--admin",
+            classic={"required_signatures": {"enabled": True}})
+    attempt("a rule the script cannot check stops --admin", 1, "code_scanning", "--admin", "--bypass-confirmed",
+            rules=[{"type": "code_scanning"}])
+
+
+def test_people():
+    def threads(*nodes, more=False):
+        return {"reviewThreads": {"pageInfo": {"hasNextPage": more}, "nodes": list(nodes)}}
+
+    _, out = attempt("a bot's open thread", 1, "--threads-handled", "--admin", pull=threads(thread("bot", "Bot")))
+    check("thread text is shown on one line without control characters", "bot: Please fix [31mthis" in out, out)
+    attempt("a bot's handled thread", 0, "merged", "--admin", "--threads-handled", pull=threads(thread("bot", "Bot")))
+    attempt("the user's own handled thread", 0, "merged", "--admin", "--threads-handled", pull=threads(thread("me")))
+    attempt("another person's thread always blocks", 1, "from ana", "--admin", "--threads-handled", "--bypass-confirmed",
+            pull=threads(thread("ana")))
+    attempt("a resolved thread is fine", 0, "merged", "--admin", pull=threads(thread("ana", resolved=True)))
+    attempt("more threads than were read", 1, "more than 100", "--admin", pull=threads(more=True))
+    attempt("threads must be resolved here", 1, "every thread to be resolved", "--admin", "--threads-handled",
+            pull=threads(thread("bot", "Bot")),
+            rules=[{"type": "pull_request", "parameters": {"required_review_thread_resolution": True}}])
+
+    asked = {"reviewRequests": {"nodes": [{"requestedReviewer": person("ana")}]}}
+    attempt("a requested reviewer has not answered", 1, "review from ana", "--admin", pull=asked)
+    attempt("the user agreed to go ahead", 0, "merged", "--admin", "--bypass-confirmed", pull=asked)
+
+    def recent(*authors):
+        return {"pullRequests": {"nodes": [
+            {"latestReviews": {"nodes": [{"state": "APPROVED", "author": a}]}} for a in authors]}}
+
+    attempt("a team repository", 1, "a team reviews here", "--admin", repo=recent(*[person("ana")] * 3))
+    attempt("a team repository, confirmed", 0, "merged", "--admin", "--bypass-confirmed", repo=recent(*[person("ana")] * 3))
+    attempt("approvals by bots and the user are not a team", 0, "merged", "--admin",
+            repo=recent(*[person("bot", "Bot")] * 5, *[person("me")] * 5))
+
+
+def test_merge_and_wait():
+    hub, _ = attempt("--method", 0, "merged (merge", "--admin", "--method", "merge")
+    attempt("a method the rules forbid", 2, "rebase is not allowed", "--admin", "--method", "rebase")
+    attempt("no squash: the next allowed method", 0, "merged (merge", "--admin", repo={"squashMergeAllowed": False})
+    hub = FakeGitHub()
+    hub.queue = True
+    code, out = call(hub, "merge", "7", "--head", HEAD, "--admin", "--interval", "0")
+    check("a merge that has not finished is not reported as merged", code == 8 and "merge queue" in out, (code, out))
+
+    def progress(steps):
+        def poll(hub):
+            hub.checks[0]["bucket"] = steps.pop(0) if len(steps) > 1 else steps[0]
+        return poll
+
+    hub = FakeGitHub()
+    hub.on_poll = progress(["pending", "pending", "pass"])
+    code, out = call(hub, "wait", "7", "--admin", "--interval", "0")
+    check("wait returns when the checks finish", code == 0 and "READY with --admin" in out, (code, out))
+    hub = FakeGitHub()
+    hub.checks.append({"name": "Slow", "bucket": "pending", "workflow": "CI", "link": ""})
+    hub.on_poll = progress(["pending", "fail"])
+    code, out = call(hub, "wait", "7", "--interval", "0")
+    check("wait stops at the first failure", code == 1 and "FAILED Test" in out, (code, out))
+    hub = FakeGitHub()
+    hub.on_poll = progress(["pending"])
+    code, out = call(hub, "wait", "7", "--admin", "--interval", "0", "--timeout", "0")
+    check("wait gives up at the timeout", code == 8 and "WAITING Test" in out, (code, out))
+    hub = FakeGitHub()
+    hub.on_poll = lambda _: (_ for _ in ()).throw(land.LandError("gh pr checks failed: HTTP 502"))
+    code, out = call(hub, "wait", "7", "--interval", "0")
+    check("wait reports GitHub being down", code == 2 and "502" in out, (code, out))
+
+
+def git(cwd, *args):
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", *args],
+        cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
+
+
+def commit(repo, name):
+    (repo / name).write_text(name, encoding="utf-8")
+    git(repo, "add", ".")
+    git(repo, "commit", "-q", "-m", name)
+    return git(repo, "rev-parse", "HEAD")
+
+
+def test_local(root):
+    remote = root / "o" / "r.git"
+    git(root, "init", "-q", "--bare", "-b", "main", str(remote))
+    repo = root / "repo"
+    git(root, "clone", "-q", remote.as_posix(), str(repo))
+    git(repo, "switch", "-q", "-c", "main")
+    commit(repo, "one")
+    git(repo, "push", "-q", "-u", "origin", "main")
+
+    def merged_branch():
+        """A pushed branch 'fix' whose content was squash-merged on the remote."""
+        git(repo, "switch", "-q", "-c", "fix")
+        head = commit(repo, f"fix-{len(list(repo.iterdir()))}")
+        other = root / "other"
+        if not other.exists():
+            git(root, "clone", "-q", remote.as_posix(), str(other))
+        git(other, "pull", "-q", "--ff-only")
+        commit(other, f"squashed-{head[:6]}")
+        git(other, "push", "-q")
+        hub = FakeGitHub()
+        hub.pull |= {"headRefOid": head, "state": "MERGED"}
+        return hub, head
+
+    os.chdir(repo)
+    hub, head = merged_branch()
+    hub.pull["state"] = "OPEN"
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup refuses an open PR", code == 2 and "not merged" in out and land.branch_tip("fix") == head, (code, out))
+    code, out = call(hub, "status", "7", "--admin")
+    check("a pushed branch is ready", code == 0, (code, out))
+    (repo / "extra").write_text("x", encoding="utf-8")
+    code, out = call(hub, "status", "7", "--admin")
+    check("uncommitted work is noted", code == 0 and "uncommitted changes" in out, (code, out))
+    hub.pull["state"] = "MERGED"
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup keeps a checkout with uncommitted work", code == 1 and git(repo, "branch", "--show-current") == "fix", (code, out))
+    (repo / "extra").unlink()
+
+    unpushed = commit(repo, "unpushed")
+    hub.pull["state"] = "OPEN"
+    code, out = call(hub, "merge", "7", "--head", head, "--admin", "--interval", "0")
+    check("unpushed commits block the merge", code == 1 and "does not contain" in out and not hub.merges, (code, out))
+    hub.pull["state"] = "MERGED"
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup keeps a branch with unmerged commits", code == 1 and land.branch_tip("fix") == unpushed, (code, out))
+    git(repo, "reset", "-q", "--hard", head)
+
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup switches, updates and deletes",
+          code == 0 and land.branch_tip("fix") is None and git(repo, "branch", "--show-current") == "main"
+          and git(repo, "rev-parse", "HEAD") == git(remote, "rev-parse", "main"), (code, out))
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup can run twice", code == 0, (code, out))
+
+    hub, head = merged_branch()
+    git(repo, "switch", "-q", "main")
+    linked = root / "linked"
+    git(repo, "worktree", "add", "-q", str(linked), "fix")
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup keeps a branch another worktree uses", code == 1 and "linked" in out and land.branch_tip("fix") == head, (code, out))
+    git(repo, "worktree", "remove", str(linked))
+    git(repo, "switch", "-q", "-c", "mine")
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup leaves an unrelated checkout where it is",
+          code == 0 and "stays on mine" in out and git(repo, "branch", "--show-current") == "mine"
+          and land.branch_tip("fix") is None, (code, out))
+
+    hub, head = merged_branch()
+    hub.pull["isCrossRepository"] = True
+    code, out = call(hub, "cleanup", "7")
+    check("a fork's branch name does not touch the user's own branch", land.branch_tip("fix") == head, (code, out))
+    os.chdir(root)
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup outside a checkout is an error", code == 2 and "checkout of o/r" in out, (code, out))
+
+
+def main():
+    start = os.getcwd()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
+        root = Path(folder).resolve()
+        os.chdir(root)  # not a checkout, so the gate tests see no local branch
+        try:
+            test_gate()
+            test_people()
+            test_merge_and_wait()
+            test_local(root)
+        finally:
+            os.chdir(start)
+    print(f"\n{fails} failure(s)")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
