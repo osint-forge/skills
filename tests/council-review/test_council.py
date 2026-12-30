@@ -473,6 +473,14 @@ uninstalled = council.target_line({"target": 9, "round": 1, "results": [
     {"label": "B", "status": "missing", "score": None, "verdict": None},
 ]})
 check("target: a member that never ran is not met", uninstalled.startswith("Target 9/10 not met") and "B (" in uninstalled, uninstalled)
+approving = {"key": "a", "label": "A", "status": "ok", "verdict": "APPROVE", "score": 10, "findings": [{"severity": "blocker"}]}
+contradictory = council.target_line({"target": 9, "round": 1, "results": [approving]})
+check("target: an approval that lists a blocker does not meet it",
+      contradictory == "Target 9/10 not met in round 1: A (10/10 APPROVE, but lists a blocker)", contradictory)
+timed_out = council.target_line({"target": 9, "round": 1, "results": [approving | {"status": "timeout", "findings": []}]})
+check("target: a score from a run that timed out does not meet it", "not met" in timed_out, timed_out)
+nit_only = council.target_line({"target": 9, "round": 1, "results": [approving | {"findings": [{"severity": "nit"}]}]})
+check("target: an approval with nits meets it", "met by every member" in nit_only, nit_only)
 carried = council.target_line({"target": 8, "round": 3, "head": "b" * 40, "results": [
     {"label": "A", "status": "ok", "score": 9, "verdict": "APPROVE"},
 ], "skipped": [{"label": "S", "score": None, "verdict": "APPROVE", "round": 1, "head": "a" * 40}]})
@@ -638,7 +646,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (fakes / "child.py").write_text(
         "import sys, time\n"
         "while True:\n"
-        "    open(sys.argv[1], 'w').write(str(time.time()))\n"
+        "    open(sys.argv[1], 'a').write('x')\n"  # append: a kill never leaves it empty
         "    time.sleep(0.1)\n",
         encoding="utf-8",
     )
@@ -790,7 +798,7 @@ effort = "low"
     )
     (out / "brief.md").write_text("# Review brief\n\nIntent: subtract.\n", encoding="utf-8")
     started = time.monotonic()
-    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--timeout", "3")
+    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--timeout", "6")
     elapsed = time.monotonic() - started
     check("run reports the changed worktree with exit 3", code == 3, (code, stdout, stderr))
     check("timeout does not wait for the hung member", elapsed < 30, elapsed)
@@ -945,7 +953,25 @@ effort = "low"
     (corrupt / "results.json").write_text("{trunc", encoding="utf-8")
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
     check("a corrupt results.json is a clear error", code == 1 and "cannot read" in stderr, stderr)
+    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--members", "good", "--round", "98")
+    check("a corrupt round does not stop a new one", code == 0 and "round 99 is left out" in stdout, (stdout, stderr))
+    check("the other rounds keep their scores", "| Round 98 |" in (out / "scores.md").read_text(encoding="utf-8"))
+    council.shutil.rmtree(out / "round-98")
+    for damaged in ({"round": 99, "results": [None]}, {"round": 99, "results": [{"key": "good"}]},
+                    {"round": 99, "results": [{"key": "a", "label": "A", "model": "m", "status": "ok", "findings": [None]}]}):
+        (corrupt / "results.json").write_text(json.dumps(damaged), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            council.write_scores(out)
+        check("a round with malformed results is left out", "round 99 is left out" in shown.getvalue(), damaged)
     council.shutil.rmtree(corrupt)
+    session_text = (out / "session.json").read_text(encoding="utf-8")
+    (out / "session.json").write_text("{trunc", encoding="utf-8")
+    code, _, stderr = run_main("cleanup", "--out", str(out))
+    check("a corrupt session.json is a clear error", code == 1 and "prepare' again" in stderr, stderr)
+    (out / "session.json").write_text("{}", encoding="utf-8")
+    code, _, stderr = run_main("cleanup", "--out", str(out), "--all")
+    check("an incomplete session.json is a clear error", code == 1 and "prepare' again" in stderr, stderr)
+    (out / "session.json").write_text(session_text, encoding="utf-8")
     run_main("run", "--out", str(out), "--config", str(config), "--members", "envy")
     envy = json.loads((out / "round-10" / "results.json").read_text(encoding="utf-8"))["results"][0]
     check("member env reaches the CLI", envy["score"] == 10, envy)
@@ -993,7 +1019,9 @@ effort = "low"
     code, _, stderr = run_main("run", "--out", str(out), "--config", str(config), "--max-parallel", "0")
     check("--max-parallel must be positive", code == 1 and "max-parallel" in stderr, stderr)
 
-    # check: a tiny prompt per member, outside any repository the user owns.
+    # check: a tiny prompt per member, outside any repository the user owns. A failed check
+    # keeps its folder, so these go under the test's own folder.
+    system_temp, tempfile.tempdir = tempfile.tempdir, str(root)
     code, stdout, _ = run_main("check", "--config", str(config), "--members", "ping,ghost")
     check("check reports each member", "Ping" in stdout and "ok" in stdout and "missing" in stdout, stdout)
     check("check fails when a member is unusable", code == 2, code)
@@ -1075,6 +1103,7 @@ effort = "low"
     ))["out"])
     check("default output folder has a repo hash", code == 0 and len(default_out.name.split("-")[1]) == 6, default_out.name)
     run_main("cleanup", "--out", str(default_out), "--all")
+    tempfile.tempdir = system_temp
 
     code, _, stderr = run_main("cleanup", "--out", str(repo), "--all")
     check("cleanup refuses a folder without a session", code == 1 and repo.is_dir(), stderr)
