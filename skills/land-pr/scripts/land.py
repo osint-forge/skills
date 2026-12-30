@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -42,11 +43,12 @@ QUERY = """query($owner: String!, $name: String!, $number: Int!) {
       mergeable mergeStateStatus reviewDecision changedFiles additions deletions
       author { login } mergeCommit { oid }
       potentialMergeCommit { statusCheckRollup { state } }
-      statusCheckRollup { contexts(first: 100) { nodes {
-        ... on CheckRun { name isRequired(pullRequestNumber: $number) }
-        ... on StatusContext { name: context isRequired(pullRequestNumber: $number) } } } }
-      latestOpinionatedReviews(first: 100) { nodes { state author { __typename login } } }
-      reviewRequests(first: 50) { nodes { requestedReviewer {
+      statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
+        ... on CheckRun { name status conclusion startedAt checkSuite { app { slug } }
+          isRequired(pullRequestNumber: $number) }
+        ... on StatusContext { name: context state createdAt isRequired(pullRequestNumber: $number) } } } }
+      latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state author { __typename login } } }
+      reviewRequests(first: 100) { pageInfo { hasNextPage } nodes { requestedReviewer {
         __typename ... on User { login } ... on Team { name } } } }
       reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved path line
         comments(first: 100) { pageInfo { hasNextPage } nodes { url body author { __typename login } } } } }
@@ -66,7 +68,9 @@ def run(cmd: list[str], ok_codes: tuple[int, ...] = (0,)) -> subprocess.Complete
     if not exe:
         raise LandError(f"{cmd[0]} is not installed")
     try:
-        done = subprocess.run([exe, *cmd[1:]], capture_output=True, encoding="utf-8", errors="replace", timeout=120)
+        done = subprocess.run(
+            [exe, *cmd[1:]], stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=120, env=os.environ | {"GIT_TERMINAL_PROMPT": "0", "GH_PROMPT_DISABLED": "1"})
     except (OSError, subprocess.TimeoutExpired) as error:
         raise LandError(f"{' '.join(cmd[:3])}: {error}") from error
     if done.returncode not in ok_codes:
@@ -119,10 +123,11 @@ def read_checks(url: str) -> list[dict]:
 
 def read_rules(host: str, owner: str, name: str, base: str) -> dict:
     """Rule types, required check names, allowed merge methods, and whether threads must be
-    resolved and the branch up to date."""
+    resolved, the branch up to date, and more than any one approval given."""
     branch = quote(base, safe="")
     api = ("api", "--hostname", host)
-    types, required, methods, resolve, strict = set(), set(), None, False, False
+    types, required, methods = set(), set(), None
+    resolve = strict = special = False
     rules, readable = read_protection(*api, f"repos/{owner}/{name}/rules/branches/{branch}?per_page=100")
     for rule in rules or []:
         types.add(rule["type"])
@@ -132,21 +137,27 @@ def read_rules(host: str, owner: str, name: str, base: str) -> dict:
             strict = strict or bool(values.get("strict_required_status_checks_policy"))
         if rule["type"] == "pull_request":
             resolve = resolve or bool(values.get("required_review_thread_resolution"))
+            special = special or bool(values.get("require_code_owner_review") or values.get("required_reviewers")
+                                      or (values.get("required_approving_review_count") or 0) > 1)
             if allowed := values.get("allowed_merge_methods"):
                 methods = set(allowed) if methods is None else methods & set(allowed)
     classic, classic_readable = read_protection(*api, f"repos/{owner}/{name}/branches/{branch}/protection")
-    if not (readable and classic_readable):
+    if not (readable and classic_readable) or len(rules or []) >= 100:  # a full page may hide more
         types.add("branch protection that could not be read")
     if isinstance(classic, dict):
         checks = classic.get("required_status_checks") or {}
         required |= set(checks.get("contexts") or [])
         strict = strict or bool(checks.get("strict"))
         resolve = resolve or bool((classic.get("required_conversation_resolution") or {}).get("enabled"))
+        reviews = classic.get("required_pull_request_reviews") or {}
+        special = special or bool(reviews.get("require_code_owner_reviews")
+                                  or (reviews.get("required_approving_review_count") or 0) > 1)
         for key in ("required_signatures", "required_linear_history", "lock_branch", "restrictions"):
             value = classic.get(key)
             if value and (key == "restrictions" or value.get("enabled")):
                 types.add(key)
-    return {"rules": types, "required": required, "methods": methods, "resolve": resolve, "strict": strict}
+    return {"rules": types, "required": required, "methods": methods, "resolve": resolve, "strict": strict,
+            "special": special}
 
 
 def snapshot(pr: str | None) -> dict:
@@ -184,6 +195,30 @@ def team_approvals(snap: dict) -> int:
     )
 
 
+def plain(text: object) -> str:
+    """Third-party text on one line, without control characters."""
+    return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(text or ""))
+
+
+def required_checks(pull: dict) -> dict[str, str]:
+    """The outcome (pass, pending or fail) of each required check that has reported. GitHub decides
+    which ones are required: another app can report a check with the same name."""
+    latest: dict[tuple[str, str], dict] = {}
+    for node in ((pull["statusCheckRollup"] or {}).get("contexts") or {}).get("nodes") or []:
+        if node["isRequired"]:
+            key = node["name"], (((node.get("checkSuite") or {}).get("app")) or {}).get("slug") or ""
+            when = node.get("startedAt") or node.get("createdAt") or "9"  # not started yet: the newest
+            if key not in latest or when >= latest[key]["when"]:
+                latest[key] = node | {"when": when}
+    outcomes: dict[str, str] = {}
+    for (name, _), node in latest.items():
+        result = node.get("state") or (node.get("conclusion") if node.get("status") == "COMPLETED" else "PENDING")
+        outcome = ("pass" if result in ("SUCCESS", "NEUTRAL", "SKIPPED")
+                   else "pending" if result in ("PENDING", "EXPECTED") else "fail")
+        outcomes[name] = max(outcome, outcomes.get(name, "pass"), key=("pass", "pending", "fail").index)
+    return outcomes
+
+
 def open_threads(snap: dict) -> list[dict]:
     threads = []
     for thread in snap["pr"]["reviewThreads"]["nodes"]:
@@ -198,7 +233,7 @@ def open_threads(snap: dict) -> list[dict]:
         threads.append({
             "where": f"{thread['path']}:{thread['line'] or '?'}", "login": ", ".join(dict.fromkeys(logins)),
             "url": first.get("url") or "", "others": others,
-            "text": re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", first.get("body") or "")[:160],
+            "text": plain(first.get("body"))[:160],
         })
     return threads
 
@@ -217,12 +252,12 @@ def evaluate(snap: dict, args: argparse.Namespace) -> tuple[list[str], list[str]
     buckets: dict[str, list[str]] = {}
     for item in snap["checks"]:
         buckets.setdefault(item["bucket"], []).append(item["name"])
-    if failed := buckets.get("fail", []) + buckets.get("cancel", []):
-        blockers.append(f"failed checks: {', '.join(failed)}")
-    waiting += buckets.get("pending", [])
-    # GitHub decides which reported check is the required one: another app can use the same name.
-    rollup = (pull["statusCheckRollup"] or {}).get("contexts") or {"nodes": []}
-    missing = sorted(snap["required"] - {node["name"] for node in rollup["nodes"] if node["isRequired"]})
+    required = required_checks(pull)
+    failed = buckets.get("fail", []) + buckets.get("cancel", []) + [n for n, o in required.items() if o == "fail"]
+    if failed:
+        blockers.append(f"failed checks: {', '.join(dict.fromkeys(failed))}")
+    waiting += dict.fromkeys(buckets.get("pending", []) + [n for n, o in required.items() if o == "pending"])
+    missing = sorted(snap["required"] - set(required))
     waiting += [f"{name} (required, not started)" for name in missing]
     test_merge = ((pull["potentialMergeCommit"] or {}).get("statusCheckRollup") or {}).get("state")
     if test_merge in ("FAILURE", "ERROR"):
@@ -247,14 +282,19 @@ def evaluate(snap: dict, args: argparse.Namespace) -> tuple[list[str], list[str]
         blockers.append("unresolved threads from bots or the user: handle each one, then pass --threads-handled")
     if threads and snap["resolve"]:
         blockers.append("this repository requires every thread to be resolved")
-    if pull["reviewThreads"]["pageInfo"]["hasNextPage"]:
-        blockers.append("more than 100 review threads: check them on GitHub")
+    for what, page in (("review threads", pull["reviewThreads"]), ("reviews", pull["latestOpinionatedReviews"]),
+                       ("review requests", pull["reviewRequests"]),
+                       ("checks", (pull["statusCheckRollup"] or {}).get("contexts"))):
+        if page and page["pageInfo"]["hasNextPage"]:
+            blockers.append(f"more than 100 {what}: this script cannot see them all, so merge on GitHub")
 
     # reviewDecision is empty when no review is required, and ignores reviewers without write access.
     objections = [r["author"] for r in pull["latestOpinionatedReviews"]["nodes"] if r["state"] == "CHANGES_REQUESTED"]
     if pull["reviewDecision"] == "CHANGES_REQUESTED" or any(is_person(author) for author in objections):
         names = ", ".join(sorted((author or {}).get("login") or "unknown" for author in objections))
         blockers.append(f"changes requested by {names or 'a reviewer'}")
+    elif objections and not args.threads_handled:
+        blockers.append("a bot requested changes: handle them, then pass --threads-handled")
     asked = [r["requestedReviewer"] or {} for r in pull["reviewRequests"]["nodes"]]
     asked = [r.get("login") or r.get("name") or "someone" for r in asked if r.get("__typename") in ("User", "Team", None)]
     if asked and not args.bypass_confirmed:
@@ -269,6 +309,9 @@ def evaluate(snap: dict, args: argparse.Namespace) -> tuple[list[str], list[str]
                 blockers.append("an approving review is required and you are not an admin here")
             if unknown := sorted(snap["rules"] - KNOWN_RULES):
                 blockers.append(f"--admin would also bypass rules this script cannot check: {', '.join(unknown)}")
+            if snap["special"] and not args.bypass_confirmed:
+                blockers.append("the rules ask for several approvals or a particular reviewer: "
+                                "ask the user before bypassing them")
             others = team_approvals(snap)
             if others >= TEAM_APPROVALS and not args.bypass_confirmed:
                 blockers.append(
@@ -292,13 +335,28 @@ def merge_method(snap: dict, wanted: str | None) -> str:
 # --------------------------------------------------------------------- local git
 
 
-def in_checkout_of(snap: dict) -> bool:
-    """Whether the current folder is a checkout of the PR's repository."""
+def matching_remote(snap: dict) -> str | None:
+    """The remote for the PR's repository when the current folder is a checkout of it."""
     if not shutil.which("git") or git("rev-parse", "--git-dir", ok_codes=(0, 128)).returncode:
-        return False
-    wanted = f"{snap['owner']}/{snap['name']}".lower()
-    urls = git("config", "--get-regexp", r"^remote\..*\.url$", ok_codes=(0, 1)).stdout.lower().split()
-    return any(re.search(rf"[/:]{re.escape(wanted)}(\.git)?/?$", url) for url in urls)
+        return None
+    wanted = re.escape(f"{snap['owner']}/{snap['name']}")
+    for line in git("config", "--get-regexp", r"^remote\..*\.url$", ok_codes=(0, 1)).stdout.splitlines():
+        key, _, url = line.partition(" ")
+        if not re.search(rf"[/:]{wanted}(\.git)?/?$", url, re.I):
+            continue
+        host = re.match(r"(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)[:/]", url, re.I)
+        # An SSH alias such as "github-work" has no dot and may stand for any host.
+        if host and "." in host[1] and not f".{host[1].lower()}".endswith(f".{snap['host'].lower()}"):
+            continue
+        return key.removeprefix("remote.").removesuffix(".url")
+    return None
+
+
+def fetch_head(snap: dict, remote: str) -> None:
+    """Get the PR's head commit when it was pushed from elsewhere, so local work can be compared."""
+    head = snap["pr"]["headRefOid"]
+    if git("cat-file", "-e", f"{head}^{{commit}}", ok_codes=(0, 1, 128)).returncode:
+        git("fetch", "--no-tags", remote, f"refs/pull/{snap['pr']['number']}/head", ok_codes=(0, 1, 128))
 
 
 def branch_tip(branch: str) -> str | None:
@@ -313,8 +371,10 @@ def contained(commit: str, head: str) -> bool:
 def local_state(snap: dict) -> tuple[list[str], list[str]]:
     """Local work the PR lacks: blockers and notes."""
     pull = snap["pr"]
-    if pull["isCrossRepository"] or not in_checkout_of(snap):
+    remote = None if pull["isCrossRepository"] else matching_remote(snap)
+    if not remote:
         return [], []
+    fetch_head(snap, remote)
     blockers, notes = [], []
     tip = branch_tip(pull["headRefName"])
     if tip and not contained(tip, pull["headRefOid"]):
@@ -330,7 +390,7 @@ def local_state(snap: dict) -> tuple[list[str], list[str]]:
 
 def report(snap: dict, blockers: list[str], waiting: list[str], notes: list[str], needs_admin: bool) -> int:
     pull = snap["pr"]
-    print(f"{pull['url']}  {pull['title']}")
+    print(f"{pull['url']}  {plain(pull['title'])}")
     print(f"head {pull['headRefOid']}  into {pull['baseRefName']}  {snap['repo']['visibility'].lower()} repository")
     print(f"{pull['changedFiles']} files, +{pull['additions']} -{pull['deletions']}, by {(pull['author'] or {}).get('login', 'unknown')}"
           + (", from a fork" if pull["isCrossRepository"] else ""))
@@ -338,16 +398,16 @@ def report(snap: dict, blockers: list[str], waiting: list[str], notes: list[str]
     for item in snap["checks"]:
         counts[item["bucket"]] = counts.get(item["bucket"], 0) + 1
         if item["bucket"] in ("fail", "cancel"):
-            print(f"FAILED {item['name']}  {item['link']}")
+            print(f"FAILED {plain(item['name'])}  {item['link']}")
     print("checks: " + (", ".join(f"{n} {bucket}" for bucket, n in sorted(counts.items())) or "none"))
     for thread in open_threads(snap):
-        print(f"THREAD {thread['where']} {thread['login']}: {thread['text']}  {thread['url']}")
+        print(f"THREAD {plain(thread['where'])} {thread['login']}: {thread['text']}  {thread['url']}")
     for note in notes:
         print(f"NOTE {note}")
     for item in waiting:
-        print(f"WAITING {item}")
+        print(f"WAITING {plain(item)}")
     for item in blockers:
-        print(f"BLOCKED {item}")
+        print(f"BLOCKED {plain(item)}")
     if blockers:
         return EXIT_ACTION
     if waiting:
@@ -356,8 +416,8 @@ def report(snap: dict, blockers: list[str], waiting: list[str], notes: list[str]
     return EXIT_OK
 
 
-def examine(args: argparse.Namespace) -> tuple[dict, list[str], list[str], list[str], bool]:
-    snap = snapshot(args.pr)
+def examine(args: argparse.Namespace, snap: dict | None = None) -> tuple[dict, list[str], list[str], list[str], bool]:
+    snap = snap or snapshot(args.pr)
     blockers, waiting, needs_admin = evaluate(snap, args)
     local, notes = local_state(snap) if snap["pr"]["state"] == "OPEN" else ([], [])
     return snap, blockers + local, waiting, notes, needs_admin
@@ -380,14 +440,11 @@ def cmd_wait(args: argparse.Namespace) -> int:
                 raise
             time.sleep(args.interval)
             continue
-        _, waiting, _ = evaluate(snap, args)
-        failed = any(c["bucket"] in ("fail", "cancel") for c in snap["checks"])
+        blockers, waiting, _ = evaluate(snap, args)
+        failed = any(re.match(r"failed checks|a check failed|the PR is|conflicts with", b) for b in blockers)
         unregistered = not snap["checks"] and not args.allow_no_checks and elapsed < NO_CHECKS_GRACE
-        pull = snap["pr"]
-        # A conflict can keep checks from ever starting.
-        hopeless = failed or pull["state"] != "OPEN" or pull["isDraft"] or pull["mergeable"] == "CONFLICTING"
-        if hopeless or not (waiting or unregistered) or elapsed >= args.timeout:
-            return cmd_status(args)
+        if failed or not (waiting or unregistered) or elapsed >= args.timeout:
+            return report(*examine(args, snap))
         time.sleep(args.interval)
 
 
@@ -419,7 +476,8 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     pull = snap["pr"]
     if pull["state"] != "MERGED":
         raise LandError(f"the PR is {pull['state'].lower()}, not merged: nothing cleaned up")
-    if not in_checkout_of(snap):
+    remote = matching_remote(snap)
+    if not remote:
         raise LandError(f"run cleanup inside a checkout of {snap['owner']}/{snap['name']}")
     base, branch = pull["baseRefName"], pull["headRefName"]
     entries = [dict(line.partition(" ")[::2] for line in block.splitlines())
@@ -429,10 +487,10 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         raise LandError("the main repository is bare: clean up by hand")
     here = ("-C", primary["worktree"])
     on = primary.get("branch", "").removeprefix("refs/heads/")
-    tip = None if pull["isCrossRepository"] else branch_tip(branch)
-    kept = None
-    if tip and branch == base:
-        tip = None
+    tip = None if pull["isCrossRepository"] or branch == base else branch_tip(branch)
+    kept, code = None, EXIT_OK
+    if tip:
+        fetch_head(snap, remote)
     if tip and not contained(tip, pull["headRefOid"]):
         kept = "it has commits that were not in the merged PR"
     elif tip and (linked := [e["worktree"] for e in entries[1:] if e.get("branch") == f"refs/heads/{branch}"]):
@@ -444,20 +502,25 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
             git(*here, "switch", "--no-overwrite-ignore", base)
             on = base
     if on == base:
-        git(*here, "fetch")
-        git(*here, "merge", "--ff-only", "--no-overwrite-ignore", "@{upstream}")
-        print(f"{base} is up to date in {primary['worktree']}")
+        try:
+            git(*here, "fetch")
+            git(*here, "merge", "--ff-only", "--no-overwrite-ignore", "@{upstream}")
+            print(f"{base} is up to date in {primary['worktree']}")
+        except LandError as error:
+            print(f"{base} was not updated: {error}")
+            code = EXIT_ACTION
     else:
         print(f"{primary['worktree']} stays on {on or 'a detached commit'}; {base} was not updated")
     if kept:
         print(f"kept local branch {branch}: {kept}")
         return EXIT_ACTION
     if tip:
-        # A squash merge is not an ancestor, so 'branch -d' refuses. This deletes only the commit checked above.
-        git("update-ref", "-d", f"refs/heads/{branch}", tip)
-        git("config", "--remove-section", f"branch.{branch}", ok_codes=(0, 1, 128))
-        print(f"deleted local branch {branch} (was {tip[:12]})")
-    return EXIT_OK
+        if branch_tip(branch) != tip:
+            raise LandError(f"local branch {branch} changed during cleanup: kept")
+        # A squash merge is not an ancestor, so 'branch -d' refuses. -D still keeps a branch in a rebase or bisect.
+        git("branch", "-D", branch)
+        print(f"deleted local branch {branch} (was {tip})")
+    return code
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -477,7 +540,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("--bypass-confirmed", action="store_true",
                          help="the user agreed to merge this PR without a teammate's review")
         sub.add_argument("--threads-handled", action="store_true",
-                         help="every open thread from a bot or the user was fixed or declined with a reason")
+                         help="every open thread and change request from a bot, and every thread from the user, was fixed "
+                              "or declined with a reason")
         sub.add_argument("--allow-no-checks", action="store_true", help="this repository has no CI")
         sub.add_argument("--interval", type=float, default=15 if name == "wait" else 3, help="seconds between polls")
         if name == "wait":

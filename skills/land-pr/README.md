@@ -17,8 +17,8 @@ approving review, it merges with your admin rights.
 - the PR is a draft, conflicts with its base branch or is behind a base that requires it;
 - someone requested changes, commented in a thread that is still open, or was asked for a
   review and has not given one;
-- other people approved at least 3 of the 20 newest merged PRs, because a team reviews
-  there, until you agree to go ahead without them;
+- other people approved at least 3 of the 20 newest merged PRs, or the rules ask for several
+  approvals or a code owner, because a team reviews there, until you agree to go ahead without them;
 - an admin merge would also bypass a rule the script cannot check, such as signed commits, or the rules cannot be read.
 
 It never force-pushes, and never replies to or resolves review comments.

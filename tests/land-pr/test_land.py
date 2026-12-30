@@ -51,7 +51,13 @@ def thread(login, kind="User", resolved=False, replies=(), more=False):
 
 
 def reviews(state, *authors):
-    return {"latestOpinionatedReviews": {"nodes": [{"state": state, "author": a} for a in authors]}}
+    return {"latestOpinionatedReviews": {"pageInfo": {"hasNextPage": False},
+                                         "nodes": [{"state": state, "author": a} for a in authors]}}
+
+
+def check_run(name, status, conclusion, required=True, app="ci", when="2026-01-01T00:00:00Z"):
+    return {"name": name, "status": status, "conclusion": conclusion, "isRequired": required, "startedAt": when,
+            "checkSuite": {"app": {"slug": app}}}
 
 
 class FakeGitHub:
@@ -62,7 +68,7 @@ class FakeGitHub:
             "number": 7, "url": URL, "title": "Fix it", "state": "OPEN", "isDraft": False, "headRefOid": HEAD,
             "headRefName": "fix", "baseRefName": "main", "isCrossRepository": False, "mergeable": "MERGEABLE",
             "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "changedFiles": 1, "additions": 2,
-            "deletions": 1, "author": {"login": "me"}, "mergeCommit": None, "reviewRequests": {"nodes": []},
+            "deletions": 1, "author": {"login": "me"}, "mergeCommit": None, "reviewRequests": {"pageInfo": {"hasNextPage": False}, "nodes": []},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
             "potentialMergeCommit": {"statusCheckRollup": None}, **reviews("APPROVED"),
         }
@@ -77,7 +83,8 @@ class FakeGitHub:
         ]
         self.classic = None
         self.classic_error = "Branch not protected (HTTP 404)"
-        self.impostor = False  # the check called Test comes from another app than the rule asks for
+        self.runs = None  # GitHub's own list of checks, when it differs from the one gh prints
+        self.more_checks = False
         self.behind = 0
         self.merges = []
         self.on_poll = None
@@ -98,8 +105,12 @@ class FakeGitHub:
                 self.pull |= {"state": "MERGED", "mergeCommit": {"oid": "b" * 40}}
             return ""
         if args[:2] == ("api", "graphql"):
-            nodes = [{"name": c["name"], "isRequired": c["name"] in ("Test", "Old") and not self.impostor} for c in self.checks]
-            pull = copy.deepcopy(self.pull) | {"statusCheckRollup": {"contexts": {"nodes": nodes}} if nodes else None}
+            state = {"pass": ("COMPLETED", "SUCCESS"), "fail": ("COMPLETED", "FAILURE"), "pending": ("IN_PROGRESS", None),
+                     "cancel": ("COMPLETED", "CANCELLED"), "skipping": ("COMPLETED", "SKIPPED")}
+            nodes = self.runs if self.runs is not None else [
+                check_run(c["name"], *state[c["bucket"]], required=c["name"] in ("Test", "Old")) for c in self.checks]
+            page = {"pageInfo": {"hasNextPage": self.more_checks}, "nodes": nodes}
+            pull = copy.deepcopy(self.pull) | {"statusCheckRollup": {"contexts": page} if nodes else None}
             repo = copy.deepcopy(self.repo) | {"pullRequest": pull}
             return json.dumps({"data": {"viewer": {"login": "me"}, "repository": repo}})
         if "/compare/" in args[-1]:
@@ -167,7 +178,25 @@ def test_gate():
     attempt("a cancelled check", 1, "failed checks: Test", "--admin", checks=checks(("Test", "cancel")))
     attempt("a running check", 8, "WAITING Test", "--admin", checks=checks(("Test", "pending")))
     attempt("a required check that never started", 8, "Test (required, not started)", "--admin", checks=checks(("Other", "pass")))
-    attempt("another app's check with a required name", 8, "Test (required, not started)", "--admin", impostor=True)
+    attempt("another app's check with a required name", 8, "Test (required, not started)", "--admin",
+            runs=[check_run("Test", "COMPLETED", "SUCCESS", required=False, app="other")])
+    failed = check_run("Test", "COMPLETED", "FAILURE")
+    attempt("gh shows another app's pass, but the required check failed", 1, "failed checks: Test", "--admin",
+            runs=[failed, check_run("Test", "COMPLETED", "SUCCESS", required=False, app="other", when="2026-01-02T00:00:00Z")])
+    attempt("a newer run of the same check counts", 0, "merged", "--admin",
+            runs=[check_run("Test", "COMPLETED", "SUCCESS", when="2026-01-02T00:00:00Z"), failed])
+    attempt("a rerun that has not started counts", 8, "WAITING Test", "--admin",
+            runs=[check_run("Test", "QUEUED", None, when=None), failed])
+    attempt("a required commit status that failed", 1, "failed checks: Test", "--admin",
+            runs=[{"name": "Test", "state": "ERROR", "createdAt": "2026-01-01T00:00:00Z", "isRequired": True}])
+    attempt("more checks than were read", 1, "more than 100 checks", "--admin", more_checks=True)
+    attempt("a full page of rules may hide one", 1, "could not be read", "--admin", rules=[{"type": "deletion"}] * 100)
+    for key, value in (("require_code_owner_review", True), ("required_approving_review_count", 2)):
+        rules = [{"type": "pull_request", "parameters": {key: value}}]
+        attempt(f"{key} needs the user's agreement", 1, "particular reviewer", "--admin", rules=rules)
+        attempt(f"{key}, confirmed", 0, "merged", "--admin", "--bypass-confirmed", rules=rules)
+    attempt("classic protection's code owners need the user's agreement", 1, "particular reviewer", "--admin",
+            classic={"required_pull_request_reviews": {"require_code_owner_reviews": True}})
     for state, code, text in (("FAILURE", 1, "test merge commit"), ("PENDING", 8, "test merge commit"), ("SUCCESS", 0, "merged")):
         attempt(f"test merge commit: {state}", code, text, "--admin",
                 pull={"potentialMergeCommit": {"statusCheckRollup": {"state": state}}})
@@ -203,13 +232,19 @@ def test_people():
             pull=threads(thread("bot", "Bot", more=True)))
     attempt("changes requested where no review is required", 1, "changes requested by ana",
             pull={"reviewDecision": None, "mergeStateStatus": "CLEAN"} | reviews("CHANGES_REQUESTED", person("ana")))
+    bot = {"reviewDecision": None, "mergeStateStatus": "CLEAN"} | reviews("CHANGES_REQUESTED", person("bot", "Bot"))
+    attempt("a bot requested changes", 1, "a bot requested changes", pull=bot)
+    attempt("a bot's requested changes, handled", 0, "merged", "--threads-handled", pull=bot)
+    for key in ("latestOpinionatedReviews", "reviewRequests"):
+        attempt(f"more {key} than were read", 1, "more than 100 review", "--admin",
+                pull={key: {"pageInfo": {"hasNextPage": True}, "nodes": []}})
     attempt("a resolved thread is fine", 0, "merged", "--admin", pull=threads(thread("ana", resolved=True)))
     attempt("more threads than were read", 1, "more than 100", "--admin", pull=threads(more=True))
     attempt("threads must be resolved here", 1, "every thread to be resolved", "--admin", "--threads-handled",
             pull=threads(thread("bot", "Bot")),
             rules=[{"type": "pull_request", "parameters": {"required_review_thread_resolution": True}}])
 
-    asked = {"reviewRequests": {"nodes": [{"requestedReviewer": person("ana")}]}}
+    asked = {"reviewRequests": {"pageInfo": {"hasNextPage": False}, "nodes": [{"requestedReviewer": person("ana")}]}}
     attempt("a requested reviewer has not answered", 1, "review from ana", "--admin", pull=asked)
     attempt("the user agreed to go ahead", 0, "merged", "--admin", "--bypass-confirmed", pull=asked)
 
@@ -253,6 +288,10 @@ def test_merge_and_wait():
     check("wait does not sit on a conflict", code == 1 and "conflicts with main" in out, (code, out))
     hub = FakeGitHub()
     hub.on_poll = progress(["pending"])
+    hub.pull["potentialMergeCommit"] = {"statusCheckRollup": {"state": "FAILURE"}}
+    code, out = call(hub, "wait", "7", "--admin", "--interval", "0")
+    check("wait stops when the test merge commit failed", code == 1 and "test merge commit" in out, (code, out))
+    hub.pull["potentialMergeCommit"] = None
     code, out = call(hub, "wait", "7", "--admin", "--interval", "0", "--timeout", "0")
     check("wait gives up at the timeout", code == 8 and "WAITING Test" in out, (code, out))
     hub = FakeGitHub()
@@ -336,11 +375,41 @@ def test_local(root):
     commit(other, "local.cfg")
     git(other, "push", "-q")
     code, out = call(hub, "cleanup", "7")
-    check("cleanup does not overwrite an ignored file", code == 2 and (repo / "local.cfg").read_text() == "mine"
-          and land.branch_tip("fix") == head, (code, out))
+    check("cleanup does not overwrite an ignored file", code == 1 and "main was not updated" in out
+          and (repo / "local.cfg").read_text() == "mine", (code, out))
     (repo / "local.cfg").unlink()
     code, out = call(hub, "cleanup", "7")
     check("cleanup finishes once the file is moved", code == 0 and land.branch_tip("fix") is None, (code, out))
+
+    # The PR gained a commit on GitHub that this checkout never fetched.
+    hub, head = merged_branch()
+    git(repo, "push", "-q", "origin", "fix")
+    git(other, "fetch", "-q", "origin", "fix")
+    git(other, "switch", "-q", "--detach", "FETCH_HEAD")
+    hub.pull["headRefOid"] = commit(other, "suggestion")
+    git(other, "push", "-q", "origin", "HEAD:refs/pull/7/head")
+    git(other, "switch", "-q", "main")
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup fetches a PR head it does not know", code == 0 and land.branch_tip("fix") is None, (code, out))
+
+    hub, head = merged_branch()
+    git(repo, "bisect", "start")
+    git(repo, "switch", "-q", "main")
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup keeps a branch that is being bisected", code == 2 and land.branch_tip("fix") == head, (code, out))
+    git(repo, "bisect", "reset")
+    git(repo, "switch", "-q", "main")
+    git(repo, "branch", "-D", "fix")
+
+    where = {"owner": "o", "name": "r", "host": "github.com"}
+    for url, expected in (
+        ("https://github.com/O/r.git", True), ("git@github.com:o/r.git", True), ("git@github-work:o/r", True),
+        ("ssh://git@ssh.github.com:443/o/r.git", True), ("https://gitlab.com/o/r.git", False),
+        ("https://notgithub.com/o/r", False), ("https://github.com/x/o/r2", False),
+    ):
+        git(repo, "remote", "set-url", "origin", url)
+        check(f"remote {url} {'matches' if expected else 'does not match'}", bool(land.matching_remote(where)) == expected)
+    git(repo, "remote", "set-url", "origin", remote.as_posix())
 
     hub, head = merged_branch()
     git(repo, "switch", "-q", "main")

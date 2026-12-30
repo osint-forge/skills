@@ -90,11 +90,11 @@ uv run <skill>/scripts/land.py merge 123 --head <reviewed commit> --admin
 
 `--head` is the full ID of the commit you reviewed, never one you just read from `status` to get past
 an error. `--admin` only fills in for a missing approval; the script leaves it out when it
-is not needed. If it prints `BLOCKED`, fix the cause or ask. Two flags record a fact, so
-pass them only when it is true:
+is not needed. If it prints `BLOCKED`, fix the cause or ask. These flags record a fact, so
+pass each one only when it is true:
 
 - `--threads-handled`: you fixed or declined every open thread left by a bot or by the
-  user. Threads where anyone else commented always block.
+  user, and every change a bot requested. Threads where anyone else commented always block.
 - `--bypass-confirmed`: the user agreed, for this PR and after you told them, to merge
   without a teammate's review.
 - `--allow-no-checks` is for a repository without CI. Run its tests yourself first.
