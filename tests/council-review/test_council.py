@@ -787,6 +787,36 @@ effort = "low"
     findings_md = (out / "round-1" / "findings.md").read_text(encoding="utf-8")
     check("findings.md groups parsed findings", "| app.py:2 | should | 1: Good |" in findings_md, findings_md)
 
+    # Reruns into a round keep its excluded members, target and focus.
+    rerun_out = root / "rerun-out"
+    code, _, stderr = run_main("prepare", "--repo", str(repo), "--out", str(rerun_out))
+    check("rerun: prepare", code == 0, stderr)
+    rerun_base = ("run", "--out", str(rerun_out), "--config", str(config), "--allow-incomplete-brief")
+    run_main(*rerun_base, "--members", "good,garbage,approver", "--exclude-provider", "approver", "--target", "8", "--focus", "security")
+
+    def rerun_record() -> tuple:
+        data = json.loads((rerun_out / "round-1" / "results.json").read_text(encoding="utf-8"))
+        return [e["key"] for e in data["excluded"]], data["target"], data["focus"]
+
+    def attempts(key: str) -> int:
+        data = json.loads((rerun_out / "round-1" / "results.json").read_text(encoding="utf-8"))
+        return next(r.get("attempts", 1) for r in data["results"] if r["key"] == key)
+
+    kept = (["approver"], 8, ["security"])
+    check("rerun: the first run records its settings", rerun_record() == kept, rerun_record())
+    run_main(*rerun_base, "--retry-failed")
+    check("--retry-failed keeps excluded, target and focus",
+          rerun_record() == kept and attempts("garbage") == 2, rerun_record())
+    check("scores.md still lists the excluded member", "Excluded: Approver" in (rerun_out / "scores.md").read_text(encoding="utf-8"))
+    run_main(*rerun_base, "--round", "1", "--members", "good")
+    check("--round keeps excluded, target and focus", rerun_record() == kept and attempts("good") == 2, rerun_record())
+    check("--round gives the rerun member the round's focus",
+          "security" in (rerun_out / "round-1" / "prompt-good.md").read_text(encoding="utf-8"))
+    run_main(*rerun_base, "--round", "1", "--members", "approver", "--target", "7")
+    check("--round: an explicit target wins, and a member that ran is no longer excluded",
+          rerun_record() == ([], 7, ["security"]), rerun_record())
+    run_main("cleanup", "--out", str(rerun_out), "--all")
+
     # A ledger with decisions reaches reviewers, with the target and focus recorded.
     ledger_path = out / "ledger.md"
     ledger_path.write_text(council.LEDGER_TEMPLATE + "| 1 | good | Subtracts | declined | intended |\n", encoding="utf-8")

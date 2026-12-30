@@ -1697,6 +1697,12 @@ def cmd_run(args: argparse.Namespace) -> int:
             return EXIT_OK
     elif args.skip_approved and args.round is not None:
         raise CouncilError("--skip-approved starts a new round; drop --round")
+    elif args.round is not None and (out / f"round-{args.round}" / RESULTS_FILE).is_file():
+        # Rerunning members in a finished round: its target and focus apply unless given again.
+        _, data = load_round(out, args.round)
+        args.focus = args.focus or data.get("focus") or None
+        if args.target is None:
+            args.target = data.get("target")
     members, excluded = choose_members(args)
     if args.target is not None and not 0 <= args.target <= 10:
         raise CouncilError("--target must be between 0 and 10")
@@ -1797,6 +1803,10 @@ def cmd_run(args: argparse.Namespace) -> int:
                 result["attempts"] = earlier.get("attempts", 1) + 1
         ordered = [r for r in earlier_round.get("results", []) if r.get("key") not in rerun] + ordered
         skipped = skipped or earlier_round.get("skipped", [])
+        # Members excluded earlier stay on record, unless this rerun has their result.
+        known = {e["key"] for e in excluded}
+        excluded = [e for e in earlier_round.get("excluded", []) if e["key"] not in known] + excluded
+        excluded = [e for e in excluded if e["key"] not in {r["key"] for r in ordered}]
     payload = {
         "round": number,
         "mode": session["mode"],
