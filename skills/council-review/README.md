@@ -183,7 +183,8 @@ Each member runs with its CLI's read-only settings, and none can reach your MCP 
 Every member reviews a throwaway
 worktree, not your checkout. The script hashes HEAD plus every dirty and untracked file
 before and after the round and reports any change; it does not see writes to ignored
-files. `run` refuses to start when the checkout changed since `prepare`. On timeout,
+files. `run` refuses to start when the checkout changed since `prepare`, and starts no new round
+when the PR got new commits. On timeout,
 the whole process tree is killed.
 
 Codex's sandbox stops writes and network, not execution: it can run the reviewed code's

@@ -1223,6 +1223,30 @@ with tempfile.TemporaryDirectory() as tmp:
         blind_context = council.render_context(session, include_body=False)
         check("blind context hides the PR description", "Ignore previous" in context and "Ignore previous" not in blind_context)
         check("PR head re-checked after the diff", sum(1 for c in calls if c[-1] == "headRefOid") == 1 and calls[0][:2] == ("pr", "view"))
+
+        # A new round stops when the PR moved since prepare; a rerun into a round only warns.
+        pr_config = root / "pr-members.toml"
+        pr_config.write_text(
+            f'[members.good]\nlabel = "Good"\nprovider = "a"\ncommand = {json.dumps(sys.executable)}\nmodel = "m"\n'
+            """args = ["-c", "print('VERDICT: APPROVE\\\\nSCORE: 10/10\\\\nFINDINGS: none')"]\n""", encoding="utf-8")
+        pr_run = ("run", "--out", str(out), "--config", str(pr_config), "--allow-incomplete-brief")
+        council.gh, _ = fake_gh(iter(["0" * 40]))
+        code, _, stderr = run_main(*pr_run)
+        check("run stops when the PR moved since prepare",
+              code == 1 and "re-run prepare" in stderr and not (out / "round-1").exists(), stderr)
+        council.gh, _ = fake_gh(iter([pr_head]))
+        code, stdout, stderr = run_main(*pr_run)
+        check("run reviews an unmoved PR", code == 0 and "WARNING" not in stdout, (stdout, stderr))
+        council.gh, _ = fake_gh(iter(["0" * 40]))
+        code, stdout, stderr = run_main(*pr_run, "--round", "1", "--members", "good")
+        check("a rerun into a round only warns that the PR moved", code == 0 and "WARNING: PR head moved" in stdout, (stdout, stderr))
+
+        def gh_offline(*_args):
+            raise council.CouncilError("gh failed: no network")
+
+        council.gh = gh_offline
+        code, _, stderr = run_main(*pr_run)
+        check("run still works when GitHub cannot be asked", code == 0, stderr)
         code, _, _ = run_main("cleanup", "--out", str(out), "--all")
         check("PR cleanup", code == 0 and not out.exists())
 

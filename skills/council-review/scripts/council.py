@@ -1845,10 +1845,15 @@ def cmd_run(args: argparse.Namespace) -> int:
     if session["mode"] == "pr" and not args.dry_run:
         try:
             info = json.loads(gh(repo, "pr", "view", str(session["pr"]), "--json", "headRefOid"))
-            if info["headRefOid"].lower() != session["head"].lower():
-                say(f"WARNING: PR head moved to {info['headRefOid'][:12]}; re-run prepare to review it")
+            current = info["headRefOid"]
         except (CouncilError, ValueError, KeyError):
-            pass
+            current = session["head"]  # GitHub cannot be asked: review what was prepared
+        if current.lower() != session["head"].lower():
+            moved = f"PR head moved from {session['head'][:12]} to {current[:12]}"
+            if args.round is None or not (out / f"round-{args.round}" / RESULTS_FILE).is_file():
+                raise CouncilError(f"{moved} since prepare; re-run prepare")
+            # A rerun completes a round, so it reviews the commit the round's other members did.
+            say(f"WARNING: {moved}; this rerun still reviews the prepared commit")
 
     stage_inputs(out, inputs, checkout, args.blind, ledger, session)
     if args.dry_run:
