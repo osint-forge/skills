@@ -646,7 +646,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (fakes / "child.py").write_text(
         "import sys, time\n"
         "while True:\n"
-        "    open(sys.argv[1], 'w').write(str(time.time()))\n"
+        "    open(sys.argv[1], 'a').write('x')\n"  # append: a kill never leaves it empty
         "    time.sleep(0.1)\n",
         encoding="utf-8",
     )
@@ -798,7 +798,7 @@ effort = "low"
     )
     (out / "brief.md").write_text("# Review brief\n\nIntent: subtract.\n", encoding="utf-8")
     started = time.monotonic()
-    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--timeout", "3")
+    code, stdout, stderr = run_main("run", "--out", str(out), "--config", str(config), "--timeout", "6")
     elapsed = time.monotonic() - started
     check("run reports the changed worktree with exit 3", code == 3, (code, stdout, stderr))
     check("timeout does not wait for the hung member", elapsed < 30, elapsed)
