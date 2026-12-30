@@ -113,6 +113,8 @@ uv run scripts/council.py check --exclude-provider anthropic
 --out <folder>                output folder (never the repository itself)
 --remote origin               remote to fetch the PR head from
 --in-place                    review the checkout itself instead of a worktree
+--allow-secret-files          with --base: include changed files named like credentials
+                              (.env, *.pem, id_rsa); prepare refuses them otherwise
 ```
 
 `run` and `check` flags:

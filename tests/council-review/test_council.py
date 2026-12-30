@@ -148,7 +148,7 @@ check("exclude leaves three members", list(chosen) == ["codex", "antigravity", "
 chosen, excluded = council.select_members(members, ["claude,claude-native,codex-native"], None, ["anthropic", "codex-native"])
 check("excluding a provider keeps a native member named in --members; its key still excludes it",
       list(chosen) == ["claude-native"] and [e["key"] for e in excluded] == ["claude", "codex-native"], (chosen, excluded))
-chosen, _ = council.select_members(members, ["codex,opencode"], ["codex=gpt-x"], ["codex-not-a-provider"])
+chosen, _ = council.select_members(members, ["codex,opencode"], ["codex=gpt-x"], None)
 check("--members picks a subset", list(chosen) == ["codex", "opencode"])
 check("--member overrides the model", chosen["codex"]["model"] == "gpt-x")
 check("override does not mutate defaults", members["codex"]["model"] == "gpt-6.3-astra")
@@ -161,6 +161,8 @@ for label, call in [
     ("--member-effort needs a reasoning setting", lambda: council.select_members(members, ["cursor"], None, None, "high", ["cursor=low"])),
     ("unknown member is an error", lambda: council.select_members(members, ["nope"], None, None)),
     ("excluding everyone is an error", lambda: council.select_members(members, ["codex"], None, ["openai"])),
+    ("a misspelled exclusion is an error", lambda: council.select_members(members, None, None, ["antropic"])),
+    ("an empty exclusion is an error", lambda: council.select_members(members, None, None, ["openai", ""])),
     ("overriding an excluded member is an error", lambda: council.select_members(members, None, ["claude=x"], ["claude"])),
 ]:
     try:
@@ -550,6 +552,25 @@ comment = council.BRIEF_TEMPLATE.split("-->")[0]
 check("brief comment has no placeholder marker", "TODO(agent)" not in comment)
 code, _, _ = run_main("run", "--bogus")
 check("usage errors exit 1, not 2", code == 1, code)
+
+secret = [".env", "api/.env.local", "prod.env", "certs/Server.PEM", "id_ed25519", "config/secrets.yaml", "credentials.json",
+          ".env.production.local", "prod.env.local", ".envrc", "client_secret_1.json", "AuthKey.p8"]
+plain = [".env.example", "api/.env.sample", "env.py", "src/environment.ts", "keys.py", "id_rsa.pub", "secrets.py", "monkey.txt", "vite.env.d.ts", "env"]
+check("secret file names are recognized, templates and code are not",
+      council.secret_files(secret + plain) == secret, council.secret_files(secret + plain))
+
+both = {"env": {"A": "1", "B": "1"}, "windows_env": {"b": "2"}}
+real_os_name = council.os.name
+try:
+    council.os.name = "nt"
+    on_windows = council.member_env(both)
+    council.os.name = "posix"
+    elsewhere = council.member_env(both)
+finally:
+    council.os.name = real_os_name
+check("windows_env applies only on Windows", on_windows == {"A": "1", "B": "2"} and elsewhere == {"A": "1", "B": "1"}, (on_windows, elsewhere))
+check("Cursor's shell variables are cleared on Windows only",
+      members["cursor"]["windows_env"] == {"SHELL": "", "MSYSTEM": ""} and not members["cursor"]["env"])
 
 # ------------------------------------------------------------ snapshot + prepare
 
@@ -1024,6 +1045,26 @@ effort = "low"
             check("check keeps the original error over a cleanup failure", str(error) == "boom", error)
     finally:
         council.run_members, council.remove_tree = real_run_members, real_remove_tree
+
+    # A changed file named like a credential is refused, tracked or not, unless allowed.
+    secret_out = root / "secret-out"
+    (repo / "local.env").write_text("KEY=example\n", encoding="utf-8")
+    code, _, stderr = run_main("prepare", "--repo", str(repo), "--out", str(secret_out))
+    check("prepare refuses a possible secret file", code == 1 and "local.env" in stderr and not (secret_out / "diff.patch").exists(), stderr)
+    code, _, stderr = run_main("prepare", "--repo", str(repo), "--out", str(secret_out), "--allow-secret-files")
+    check("--allow-secret-files includes it", code == 0 and "local.env" in (secret_out / "diff.patch").read_text(encoding="utf-8"), stderr)
+    run_main("cleanup", "--out", str(secret_out), "--all")
+    (repo / "local.env").unlink()
+
+    # Renaming a tracked credential file still shows its old lines, so its old name counts.
+    (root / "renamed").mkdir()
+    renamed = make_repo(root / "renamed")
+    (renamed / "prod.env").write_text("".join(f"LINE_{i}=value\n" for i in range(20)), encoding="utf-8")
+    git(renamed, "add", ".")
+    git(renamed, "commit", "-q", "-m", "env")
+    git(renamed, "mv", "prod.env", "settings.txt")
+    code, _, stderr = run_main("prepare", "--repo", str(renamed), "--out", str(secret_out))
+    check("prepare refuses a renamed secret file", code == 1 and "prod.env" in stderr, stderr)
 
     # The default output folder includes a hash of the repository path.
     code, stdout, stderr = run_main("prepare", "--repo", str(repo))

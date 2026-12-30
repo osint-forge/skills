@@ -20,7 +20,7 @@ Run one skill:
 uv run tests/run_all.py --filter mk-tech-shop-search
 ```
 
-The CI test workflow runs the same command on Ubuntu and Windows. Linting is a
+The CI test workflow runs the same command on Ubuntu, Windows and macOS. Linting is a
 separate workflow. To check that the repository still exposes its skills to the CLI:
 
 ```bash

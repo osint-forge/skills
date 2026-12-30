@@ -22,6 +22,7 @@
 #             it has, written out here so the choice is visible. Omit the table (and
 #             {effort}) when the model has no reasoning setting.
 #   env       optional environment variables for this member's process
+#   windows_env  like env, but set only on Windows (it wins over env there)
 #   settings  optional text the script writes to a file for {settings} (a CLI's settings)
 #   mcp_off   "codex": before running, turn off each MCP server `codex mcp list` reports;
 #             the member does not run when that fails
@@ -172,6 +173,9 @@ stdout = "json"
 usage = "cursor"
 # --mode ask is Cursor's read-only mode; --trust skips the workspace prompt that print
 # mode cannot answer. MCP servers stay off because --approve-mcps is not passed.
+# windows_env: started from Git Bash, Cursor runs your PowerShell hooks through bash,
+# they fail and block every tool call. Clearing both variables stops that.
+windows_env = { SHELL = "", MSYSTEM = "" }
 args = [
   "-p",
   "--mode", "ask",

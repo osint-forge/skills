@@ -219,9 +219,10 @@ def load_members(path: Path) -> dict[str, dict]:
             raise CouncilError(f"{where}: prompt = 'launcher' needs {{launcher}} in args")
         if member["output"] == "file" and "{final}" not in joined:
             raise CouncilError(f"{where}: output = 'file' needs {{final}} in args")
-        env = member.setdefault("env", {})
-        if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
-            raise CouncilError(f"{where}: 'env' must map variable names to strings")
+        for field in ("env", "windows_env"):
+            env = member.setdefault(field, {})
+            if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
+                raise CouncilError(f"{where}: '{field}' must map variable names to strings")
         settings = member.get("settings")
         if settings is not None and (not isinstance(settings, str) or "{settings}" not in joined):
             raise CouncilError(f"{where}: 'settings' must be a string, with {{settings}} in args")
@@ -284,6 +285,16 @@ def select_members(
     if unknown:
         raise CouncilError(f"unknown member(s): {', '.join(unknown)}; known: {', '.join(members)}")
     drop = {e.lower() for e in split_list(exclude)}
+    if not all(split_list([value]) for value in exclude or []):  # an unset shell variable, say
+        raise CouncilError("--exclude-provider needs a provider or member key")
+    # A misspelled exclusion must not send the change to the provider it was meant to keep out.
+    providers = {m["provider"].lower() for m in members.values()}
+    unknown = sorted(drop - providers - {k.lower() for k in members})
+    if unknown:
+        raise CouncilError(
+            f"--exclude-provider: no member has provider or key {', '.join(unknown)}; "
+            f"known providers: {', '.join(sorted(providers))}"
+        )
     named = set(split_list(names if explicit is None else explicit))
     chosen: dict[str, dict] = {}
     excluded: list[dict] = []
@@ -883,6 +894,14 @@ def quota_wait(result: dict, now: datetime) -> bool:
     return bool(resets) and datetime.fromisoformat(resets) > now
 
 
+def member_env(member: dict) -> dict[str, str]:
+    """The member's extra environment variables on this OS."""
+    if os.name != "nt":
+        return member.get("env", {})
+    # Windows variable names ignore case and os.environ has them in upper case.
+    return {k.upper(): v for k, v in (member.get("env", {}) | member.get("windows_env", {})).items()}
+
+
 def run_member(
     key: str,
     member: dict,
@@ -984,7 +1003,7 @@ def run_member(
             stdout_path,
             stderr_path,
             timeout,
-            member.get("env"),
+            member_env(member),
         )
     except OSError as error:
         result["status"], result["error"] = "error", str(error)
@@ -1111,6 +1130,23 @@ def local_diff(repo: Path, against: str, untracked: list[str], binary: bool) -> 
     for path in untracked:
         patch += git(repo, "diff", "--no-index", *flags, "--", "/dev/null", path, ok_codes=(0, 1))
     return patch
+
+
+# File names that usually hold credentials; templates such as .env.example do not.
+SECRET_NAME_RE = re.compile(
+    r"\.env(?:\..+)?|\.envrc|.+\.env(?:\.(?:local|dev|development|prod|production|staging|test))*"
+    r"|.*\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx)|id_(?:rsa|dsa|ecdsa|ed25519)"
+    r"|\.netrc|_netrc|\.pypirc|\.git-credentials|client_secret.*\.json"
+    r"|(?:credentials|secrets?)\.(?:json|ya?ml|toml|ini|txt)",
+    re.I,
+)
+TEMPLATE_NAME_RE = re.compile(r".*[._-](?:example|sample|template|dist)", re.I)
+
+
+def secret_files(files: list[str]) -> list[str]:
+    """Changed files whose name suggests credentials (git paths, so always with /)."""
+    names = ((path, path.rsplit("/", 1)[-1]) for path in files)
+    return [path for path, name in names if SECRET_NAME_RE.fullmatch(name) and not TEMPLATE_NAME_RE.fullmatch(name)]
 
 
 def check_out_folder(out: Path, repo: Path) -> None:
@@ -1247,6 +1283,16 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             raise CouncilError(f"nothing to review: no changes against {base_ref}")
         names = git(repo, "diff", "--name-only", "-z", merge_base, "--").decode("utf-8", "replace")
         files = sorted({p for p in names.split("\0") if p} | set(untracked))
+        # Without rename detection, so a renamed file's old name (and removed lines) count too.
+        touched = git(repo, "diff", "--name-only", "--no-renames", "-z", merge_base, "--").decode("utf-8", "replace")
+        touched_files = sorted({p for p in touched.split("\0") if p} | set(untracked))
+        secret = [] if args.allow_secret_files else secret_files(touched_files)
+        if secret:
+            raise CouncilError(
+                f"these files may hold secrets and would be sent to every member's provider: {', '.join(secret)}. "
+                "Take them out of the change (an untracked file: add it to .gitignore), or pass "
+                "--allow-secret-files if they hold none"
+            )
         session.update(mode="local", base=base_ref, merge_base=merge_base, head=head, branch=label[6:])
         if args.in_place:
             reset_previous()
@@ -1966,6 +2012,12 @@ def build_parser() -> argparse.ArgumentParser:
     prep.add_argument("--out", type=Path, help="output folder (default: <temp>/council-review/<repo>-<label>)")
     prep.add_argument("--remote", default="origin", help="remote to fetch pull/<n>/head from")
     prep.add_argument("--in-place", action="store_true", help="review the checkout itself, no worktree")
+
+    prep.add_argument(
+        "--allow-secret-files",
+        action="store_true",
+        help="local mode: include changed files whose names suggest credentials (.env, *.pem, id_rsa)",
+    )
 
     def member_args(p: argparse.ArgumentParser, timeout: int) -> None:
         p.add_argument("--members", action="append", help="comma-separated member keys (default: all defaults)")
