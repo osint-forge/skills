@@ -141,7 +141,7 @@ Re-run the covering checks. Then decide whether another round is worth its cost:
   `run`. When the fixes changed behavior, let every member review again: one that
   approved before can still find a bug in a fix. When they only touched tests, docs,
   comments or wording, add `--skip-approved`: it leaves out members that approved last
-  round with a score, no blocker or should finding, and the target if set. The target
+  round with a score, no blocker, should or unknown finding, and the target if set. The target
   line still lists them, with the commit they approved when it is an earlier one. Report
   that in the summary: a skipped member did not review the latest commit.
 - Stop when the target is met (`--target N` reports it in `scores.md`), when a round

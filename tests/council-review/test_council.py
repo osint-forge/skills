@@ -479,6 +479,9 @@ check("target: an approval that lists a blocker does not meet it",
       contradictory == "Target 9/10 not met in round 1: A (10/10 APPROVE, but lists a blocker)", contradictory)
 timed_out = council.target_line({"target": 9, "round": 1, "results": [approving | {"status": "timeout", "findings": []}]})
 check("target: a score from a run that timed out does not meet it", "not met" in timed_out, timed_out)
+unlabeled = council.target_line({"target": 9, "round": 1, "results": [approving | {"findings": [{"severity": "unknown"}]}]})
+check("an approval listing an unknown severity does not meet the target",
+      unlabeled == "Target 9/10 not met in round 1: A (10/10 APPROVE, but lists a finding of unknown severity)", unlabeled)
 nit_only = council.target_line({"target": 9, "round": 1, "results": [approving | {"findings": [{"severity": "nit"}]}]})
 check("target: an approval with nits meets it", "met by every member" in nit_only, nit_only)
 carried = council.target_line({"target": 8, "round": 3, "head": "b" * 40, "results": [
@@ -963,6 +966,10 @@ effort = "low"
         with contextlib.redirect_stdout(io.StringIO()) as shown:
             council.write_scores(out)
         check("a round with malformed results is left out", "round 99 is left out" in shown.getvalue(), damaged)
+    scores = (out / "scores.md").read_text(encoding="utf-8")
+    check("scores.md names a damaged round", "is damaged: round 99" in scores, scores)
+    check("a damaged latest round hides the older target result",
+          "Target not checked: the latest round, 99, is damaged." in scores and scores.count("Target ") == 1, scores)
     council.shutil.rmtree(corrupt)
     session_text = (out / "session.json").read_text(encoding="utf-8")
     (out / "session.json").write_text("{trunc", encoding="utf-8")

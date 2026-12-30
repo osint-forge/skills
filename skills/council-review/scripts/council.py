@@ -1403,10 +1403,13 @@ def round_number(out: Path, requested: int | None) -> int:
 
 
 def contradiction(result: dict) -> str | None:
-    """The worst severity an approval lists although it means "no blocker or should", if any."""
+    """What an approval lists although it means "no blocker or should", if anything. A finding
+    whose label is not recognized counts too: it may be either."""
     if result.get("status") != "ok" or result.get("verdict") != "APPROVE":
         return None
     listed = {f.get("severity") for f in result.get("findings") or []}
+    if "unknown" in listed and not listed & {"blocker", "should"}:
+        return "finding of unknown severity"
     return next((severity for severity in ("blocker", "should") if severity in listed), None)
 
 
@@ -1425,11 +1428,12 @@ def write_scores(out: Path) -> Path:
     for path in out.glob("round-*/results.json"):
         if match := re.fullmatch(r"round-(\d+)", path.parent.name):
             found.append(int(match.group(1)))
-    rounds = []
+    rounds, damaged = [], []
     for number in sorted(found):
         try:
             rounds.append(load_round(out, number)[1])
         except CouncilError as error:  # a damaged round must not cost the others their scores
+            damaged.append(number)
             say(f"WARNING: round {number} is left out of scores.md: {error}")
     # One row per member, model and effort, so an override never inherits another row's scores.
     def row(result: dict) -> tuple[str, str, str]:
@@ -1458,8 +1462,13 @@ def write_scores(out: Path) -> Path:
     excluded = {e["label"] for d in rounds for e in d.get("excluded", [])}
     if excluded:
         lines += ["", "Excluded: " + ", ".join(sorted(excluded))]
+    if damaged:
+        lines += ["", f"Left out, results.json is damaged: round {', '.join(map(str, damaged))}"]
     if rounds and rounds[-1].get("target") is not None:
-        lines += ["", target_line(rounds[-1])]
+        if damaged and damaged[-1] > rounds[-1]["round"]:  # an older round's result would look current
+            lines += ["", f"Target not checked: the latest round, {damaged[-1]}, is damaged."]
+        else:
+            lines += ["", target_line(rounds[-1])]
     path = out / "scores.md"
     write_text(path, "\n".join(lines) + "\n")
     return path
@@ -1506,7 +1515,7 @@ def usage_table(rounds: list[dict], row, labels: dict) -> list[str]:
 
 def target_line(data: dict) -> str:
     """Whether every member of the round reached the target score; a member that failed or gave no
-    score never does, including one whose CLI is not installed, nor does an approval that lists a blocker or should."""
+    score never does, including one whose CLI is not installed, nor does an approval that contradicts itself."""
     target = data["target"]
     shown = int(target) if float(target).is_integer() else target
     short = [
@@ -1779,7 +1788,7 @@ def drop_approved(
         for r in data["results"]
         if r["status"] == "ok"
         and r.get("score") is not None
-        and not any(f.get("severity") in ("blocker", "should", "unknown") for f in r.get("findings") or [])
+        and not contradiction(r)
     ]
     earlier_answers += data.get("skipped") or []
     remaining, skipped = {}, []
