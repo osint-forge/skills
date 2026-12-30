@@ -955,11 +955,20 @@ effort = "low"
     check("a corrupt round does not stop a new one", code == 0 and "round 99 is left out" in stdout, (stdout, stderr))
     check("the other rounds keep their scores", "| Round 98 |" in (out / "scores.md").read_text(encoding="utf-8"))
     council.shutil.rmtree(out / "round-98")
+    for damaged in ({"round": 99, "results": [None]}, {"round": 99, "results": [{"key": "good"}]},
+                    {"round": 99, "results": [{"key": "a", "label": "A", "model": "m", "status": "ok", "findings": [None]}]}):
+        (corrupt / "results.json").write_text(json.dumps(damaged), encoding="utf-8")
+        with contextlib.redirect_stdout(io.StringIO()) as shown:
+            council.write_scores(out)
+        check("a round with malformed results is left out", "round 99 is left out" in shown.getvalue(), damaged)
     council.shutil.rmtree(corrupt)
     session_text = (out / "session.json").read_text(encoding="utf-8")
     (out / "session.json").write_text("{trunc", encoding="utf-8")
     code, _, stderr = run_main("cleanup", "--out", str(out))
     check("a corrupt session.json is a clear error", code == 1 and "prepare' again" in stderr, stderr)
+    (out / "session.json").write_text("{}", encoding="utf-8")
+    code, _, stderr = run_main("cleanup", "--out", str(out), "--all")
+    check("an incomplete session.json is a clear error", code == 1 and "prepare' again" in stderr, stderr)
     (out / "session.json").write_text(session_text, encoding="utf-8")
     run_main("run", "--out", str(out), "--config", str(config), "--members", "envy")
     envy = json.loads((out / "round-10" / "results.json").read_text(encoding="utf-8"))["results"][0]
@@ -1062,7 +1071,6 @@ effort = "low"
             check("check keeps the original error over a cleanup failure", str(error) == "boom", error)
     finally:
         council.run_members, council.remove_tree = real_run_members, real_remove_tree
-    tempfile.tempdir = system_temp
 
     # A changed file named like a credential is refused, tracked or not, unless allowed.
     secret_out = root / "secret-out"
@@ -1093,6 +1101,7 @@ effort = "low"
     ))["out"])
     check("default output folder has a repo hash", code == 0 and len(default_out.name.split("-")[1]) == 6, default_out.name)
     run_main("cleanup", "--out", str(default_out), "--all")
+    tempfile.tempdir = system_temp
 
     code, _, stderr = run_main("cleanup", "--out", str(repo), "--all")
     check("cleanup refuses a folder without a session", code == 1 and repo.is_dir(), stderr)

@@ -1055,6 +1055,11 @@ def run_member(
 # ----------------------------------------------------------------------- session
 
 
+def has_text(value, *fields: str) -> bool:
+    """True for a JSON object whose named fields are all strings."""
+    return isinstance(value, dict) and all(isinstance(value.get(field), str) for field in fields)
+
+
 def load_session(out: Path) -> dict:
     path = out / SESSION_FILE
     if not path.is_file():
@@ -1063,7 +1068,7 @@ def load_session(out: Path) -> dict:
         session = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise CouncilError(f"cannot read {path}: {error}; run 'council.py prepare' again with the same --out") from error
-    if not isinstance(session, dict):
+    if not has_text(session, "repo", "checkout", "inputs", "out", "mode", "head"):
         raise CouncilError(f"{path} is not a council session; run 'council.py prepare' again with the same --out")
     return session
 
@@ -1710,7 +1715,13 @@ def load_round(out: Path, number: int | None) -> tuple[int, dict]:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise CouncilError(f"cannot read {path}: {error}") from error
-    if not isinstance(data, dict) or not isinstance(data.get("results"), list):
+    results = data.get("results") if isinstance(data, dict) and isinstance(data.get("round"), int) else None
+    if not isinstance(results, list) or not all(
+        has_text(r, "key", "label", "model", "status")
+        and isinstance(r.get("findings", []), list)
+        and all(has_text(f, "severity") for f in r.get("findings", []))
+        for r in results
+    ):
         raise CouncilError(f"{path} is not a round's results")
     return number, data
 
