@@ -34,7 +34,8 @@ Per member:
 
 Per round: `head`, `blind`, `ledger` (whether reviewers saw the ledger), `focus`,
 `target`, `skipped` (members left out by `--skip-approved`, with the round and score of
-their approval), `excluded` and `worktree_changed`.
+their approval), `excluded` and `worktree_changed`. A rerun into a round keeps its
+`focus` and `target` unless you pass new ones, and its `excluded` members until they run.
 
 Severity labels `blocker`, `should` and `nit` are kept; `critical`, `major` and `minor`
 map to them. Any other label gets severity `unknown` with its raw `label`: judge it

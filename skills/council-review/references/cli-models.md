@@ -105,7 +105,7 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
 
 - CLI: `agy`; model `gemini-4-neon`. The reasoning level is part of the model ID, so the
   script appends `-<level>` (`gemini-4-neon-high`). Override with a base ID and no
-  suffix: `--member antigravity=gemini-4-argon`. List models with `agy models`.
+  suffix: `--member antigravity=gemini-4-hydrogen`. List models with `agy models`.
 - `agy -p` takes the prompt as its value and does not read stdin, so the member gets a
   one-line instruction to read the prompt file (`-p=<launcher>`).
 - Read-only: no mode for it in print mode (`--mode plan` waits for approval), and with
