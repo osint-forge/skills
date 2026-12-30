@@ -520,7 +520,6 @@ with tempfile.TemporaryDirectory() as tmp:
     current = datetime.now(timezone.utc)
     planned, shown = quota_round(current + timedelta(hours=1))
     check("retry: a member waiting for its quota is left out", planned == ["d"] and "not retrying A" in shown, (planned, shown))
-    check("retry: the hint keeps the model it ran with", "--members a --member a=m" in shown, shown)
     planned, shown = quota_round(current - timedelta(hours=1))
     check("retry: a member whose quota has reset is rerun", planned == ["a", "d"] and "not retrying" not in shown, (planned, shown))
 none_but = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\nNone of these block merge, but:\n")

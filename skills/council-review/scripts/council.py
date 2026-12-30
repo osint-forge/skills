@@ -1664,10 +1664,7 @@ def plan_retry(args: argparse.Namespace, out: Path, session: dict) -> list[str] 
     failed = [r for r in data["results"] if r["status"] in FAILED_STATUSES]
     now = datetime.now(timezone.utc)
     for result in (r for r in failed if quota_wait(r, now)):
-        key, effort = result["key"], result.get("effort")
-        as_it_ran = f"--member {key}={result['model']}" + (f" --member-effort {key}={effort}" if effort else "")
-        say(f"not retrying {result['label']}: its quota resets at {result['quota_resets_at']}; "
-            f"to run it anyway, use --round {number} --members {key} {as_it_ran}")
+        say(f"not retrying {result['label']}: its quota resets at {result['quota_resets_at']}")
     failed = [r for r in failed if not quota_wait(r, now)]
     if not failed:
         return None
