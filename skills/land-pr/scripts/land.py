@@ -41,13 +41,18 @@ QUERY = """query($owner: String!, $name: String!, $number: Int!) {
       number url title state isDraft headRefOid headRefName baseRefName isCrossRepository
       mergeable mergeStateStatus reviewDecision changedFiles additions deletions
       author { login } mergeCommit { oid }
+      potentialMergeCommit { statusCheckRollup { state } }
+      statusCheckRollup { contexts(first: 100) { nodes {
+        ... on CheckRun { name isRequired(pullRequestNumber: $number) }
+        ... on StatusContext { name: context isRequired(pullRequestNumber: $number) } } } }
+      latestOpinionatedReviews(first: 100) { nodes { state author { __typename login } } }
       reviewRequests(first: 50) { nodes { requestedReviewer {
         __typename ... on User { login } ... on Team { name } } } }
       reviewThreads(first: 100) { pageInfo { hasNextPage } nodes { isResolved path line
-        comments(first: 1) { nodes { url body author { __typename login } } } } }
+        comments(first: 100) { pageInfo { hasNextPage } nodes { url body author { __typename login } } } } }
     }
-    pullRequests(states: MERGED, first: 20, orderBy: {field: UPDATED_AT, direction: DESC}) {
-      nodes { latestReviews(first: 20) { nodes { state author { __typename login } } } } }
+    pullRequests(states: MERGED, first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
+      nodes { latestOpinionatedReviews(first: 100) { nodes { state author { __typename login } } } } }
   }
 }"""
 
@@ -77,13 +82,16 @@ def git(*args: str, ok_codes: tuple[int, ...] = (0,)) -> subprocess.CompletedPro
     return run(["git", *args], ok_codes)
 
 
-def gh_optional(*args: str) -> object | None:
-    """An API answer, or None when the repository or plan does not have the feature."""
+def read_protection(*args: str) -> tuple[object | None, bool]:
+    """An API answer about a branch, and whether it could be read. "Not protected" and a plan
+    without the feature are answers; any other refusal may hide a rule."""
     try:
-        return json.loads(gh(*args))
+        return json.loads(gh(*args)), True
     except LandError as error:
+        if re.search(r"Branch not protected|Upgrade to GitHub", str(error)):
+            return None, True
         if re.search(r"HTTP (403|404)", str(error)):
-            return None
+            return None, False
         raise
 
 
@@ -109,29 +117,36 @@ def read_checks(url: str) -> list[dict]:
         raise
 
 
-def read_rules(host: str, owner: str, name: str, base: str) -> tuple[set[str], set[str], set[str] | None, bool]:
-    """Rule types, required check names, allowed merge methods, and whether threads must be resolved."""
+def read_rules(host: str, owner: str, name: str, base: str) -> dict:
+    """Rule types, required check names, allowed merge methods, and whether threads must be
+    resolved and the branch up to date."""
     branch = quote(base, safe="")
     api = ("api", "--hostname", host)
-    types, required, methods, resolve = set(), set(), None, False
-    for rule in gh_optional(*api, f"repos/{owner}/{name}/rules/branches/{branch}?per_page=100") or []:
+    types, required, methods, resolve, strict = set(), set(), None, False, False
+    rules, readable = read_protection(*api, f"repos/{owner}/{name}/rules/branches/{branch}?per_page=100")
+    for rule in rules or []:
         types.add(rule["type"])
         values = rule.get("parameters") or {}
         if rule["type"] == "required_status_checks":
             required |= {c["context"] for c in values.get("required_status_checks") or []}
+            strict = strict or bool(values.get("strict_required_status_checks_policy"))
         if rule["type"] == "pull_request":
             resolve = resolve or bool(values.get("required_review_thread_resolution"))
             if allowed := values.get("allowed_merge_methods"):
                 methods = set(allowed) if methods is None else methods & set(allowed)
-    classic = gh_optional(*api, f"repos/{owner}/{name}/branches/{branch}/protection")
+    classic, classic_readable = read_protection(*api, f"repos/{owner}/{name}/branches/{branch}/protection")
+    if not (readable and classic_readable):
+        types.add("branch protection that could not be read")
     if isinstance(classic, dict):
-        required |= set((classic.get("required_status_checks") or {}).get("contexts") or [])
+        checks = classic.get("required_status_checks") or {}
+        required |= set(checks.get("contexts") or [])
+        strict = strict or bool(checks.get("strict"))
         resolve = resolve or bool((classic.get("required_conversation_resolution") or {}).get("enabled"))
         for key in ("required_signatures", "required_linear_history", "lock_branch", "restrictions"):
             value = classic.get(key)
             if value and (key == "restrictions" or value.get("enabled")):
                 types.add(key)
-    return types, required, methods, resolve
+    return {"rules": types, "required": required, "methods": methods, "resolve": resolve, "strict": strict}
 
 
 def snapshot(pr: str | None) -> dict:
@@ -144,10 +159,14 @@ def snapshot(pr: str | None) -> dict:
     ))
     repo = answer["data"]["repository"]
     pull = repo["pullRequest"]
-    types, required, methods, resolve = read_rules(host, owner, name, pull["baseRefName"])
+    rules = read_rules(host, owner, name, pull["baseRefName"])
+    behind = 0
+    if rules["strict"] and pull["state"] == "OPEN":  # GitHub reports BLOCKED, not BEHIND, while an approval is missing
+        compare = f"repos/{owner}/{name}/compare/{quote(pull['baseRefName'], safe='')}...{pull['headRefOid']}"
+        behind = json.loads(gh("api", "--hostname", host, compare))["behind_by"]
     return {
         "host": host, "owner": owner, "name": name, "viewer": answer["data"]["viewer"]["login"], "repo": repo,
-        "pr": pull, "checks": checks, "rules": types, "required": required, "methods": methods, "resolve": resolve,
+        "pr": pull, "checks": checks, "behind": behind, **rules,
     }
 
 
@@ -160,7 +179,7 @@ def team_approvals(snap: dict) -> int:
     """How many recent merged PRs a person other than the viewer approved."""
     return sum(
         any(r["state"] == "APPROVED" and is_person(r["author"]) and (r["author"] or {}).get("login") != snap["viewer"]
-            for r in pull["latestReviews"]["nodes"])
+            for r in pull["latestOpinionatedReviews"]["nodes"])
         for pull in snap["repo"]["pullRequests"]["nodes"]
     )
 
@@ -170,12 +189,15 @@ def open_threads(snap: dict) -> list[dict]:
     for thread in snap["pr"]["reviewThreads"]["nodes"]:
         if thread["isResolved"]:
             continue
-        first = (thread["comments"]["nodes"] or [{}])[0]
-        author = first.get("author")
-        login = (author or {}).get("login") or "unknown"
+        comments = thread["comments"]["nodes"]
+        first = (comments or [{}])[0]
+        logins = [(c["author"] or {}).get("login") or "unknown" for c in comments]
+        others = {login for c, login in zip(comments, logins) if is_person(c["author"]) and login != snap["viewer"]}
+        if thread["comments"]["pageInfo"]["hasNextPage"] or not comments:
+            others.add("unknown")
         threads.append({
-            "where": f"{thread['path']}:{thread['line'] or '?'}", "login": login, "url": first.get("url") or "",
-            "other_person": is_person(author) and login != snap["viewer"],
+            "where": f"{thread['path']}:{thread['line'] or '?'}", "login": ", ".join(dict.fromkeys(logins)),
+            "url": first.get("url") or "", "others": others,
             "text": re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", first.get("body") or "")[:160],
         })
     return threads
@@ -186,8 +208,9 @@ def evaluate(snap: dict, args: argparse.Namespace) -> tuple[list[str], list[str]
     pull, blockers, waiting = snap["pr"], [], []
     if pull["state"] != "OPEN":
         return [f"the PR is {pull['state'].lower()}"], [], False
-    if args.head and not (len(args.head) >= 7 and pull["headRefOid"].startswith(args.head.lower())):
-        blockers.append(f"the PR is at {pull['headRefOid'][:12]}, not the reviewed {args.head[:12]}: review the new commits")
+    if args.head is not None and args.head.lower() != pull["headRefOid"]:
+        blockers.append(f"the PR is at {pull['headRefOid']}, not the reviewed {args.head or '(empty)'}: "
+                        "review the new commits, and pass the full commit ID")
     if pull["isDraft"]:
         blockers.append("the PR is a draft")
 
@@ -197,8 +220,15 @@ def evaluate(snap: dict, args: argparse.Namespace) -> tuple[list[str], list[str]
     if failed := buckets.get("fail", []) + buckets.get("cancel", []):
         blockers.append(f"failed checks: {', '.join(failed)}")
     waiting += buckets.get("pending", [])
-    missing = sorted(snap["required"] - {item["name"] for item in snap["checks"]})
+    # GitHub decides which reported check is the required one: another app can use the same name.
+    rollup = (pull["statusCheckRollup"] or {}).get("contexts") or {"nodes": []}
+    missing = sorted(snap["required"] - {node["name"] for node in rollup["nodes"] if node["isRequired"]})
     waiting += [f"{name} (required, not started)" for name in missing]
+    test_merge = ((pull["potentialMergeCommit"] or {}).get("statusCheckRollup") or {}).get("state")
+    if test_merge in ("FAILURE", "ERROR"):
+        blockers.append("a check failed on GitHub's test merge commit")
+    elif test_merge in ("PENDING", "EXPECTED"):
+        waiting.append("a check on GitHub's test merge commit")
     if not snap["checks"] and not missing and not args.allow_no_checks:
         blockers.append("no checks reported: if this repository has none, pass --allow-no-checks")
 
@@ -206,12 +236,12 @@ def evaluate(snap: dict, args: argparse.Namespace) -> tuple[list[str], list[str]
         blockers.append(f"conflicts with {pull['baseRefName']}")
     elif pull["mergeable"] == "UNKNOWN":
         waiting.append("GitHub is still working out whether the PR can merge")
-    if pull["mergeStateStatus"] == "BEHIND":
+    if pull["mergeStateStatus"] == "BEHIND" or snap["behind"]:
         blockers.append(f"behind {pull['baseRefName']}, which must be merged in first")
 
     threads = open_threads(snap)
-    if people := [t for t in threads if t["other_person"]]:
-        names = ", ".join(sorted({t["login"] for t in people}))
+    if people := [t for t in threads if t["others"]]:
+        names = ", ".join(sorted(set().union(*(t["others"] for t in people))))
         blockers.append(f"{len(people)} unresolved thread(s) from {names}: that person or the user must resolve them")
     if len(threads) > len(people) and not args.threads_handled:
         blockers.append("unresolved threads from bots or the user: handle each one, then pass --threads-handled")
@@ -220,8 +250,11 @@ def evaluate(snap: dict, args: argparse.Namespace) -> tuple[list[str], list[str]
     if pull["reviewThreads"]["pageInfo"]["hasNextPage"]:
         blockers.append("more than 100 review threads: check them on GitHub")
 
-    if pull["reviewDecision"] == "CHANGES_REQUESTED":
-        blockers.append("a reviewer requested changes")
+    # reviewDecision is empty when no review is required, and ignores reviewers without write access.
+    objections = [r["author"] for r in pull["latestOpinionatedReviews"]["nodes"] if r["state"] == "CHANGES_REQUESTED"]
+    if pull["reviewDecision"] == "CHANGES_REQUESTED" or any(is_person(author) for author in objections):
+        names = ", ".join(sorted((author or {}).get("login") or "unknown" for author in objections))
+        blockers.append(f"changes requested by {names or 'a reviewer'}")
     asked = [r["requestedReviewer"] or {} for r in pull["reviewRequests"]["nodes"]]
     asked = [r.get("login") or r.get("name") or "someone" for r in asked if r.get("__typename") in ("User", "Team", None)]
     if asked and not args.bypass_confirmed:
@@ -350,7 +383,10 @@ def cmd_wait(args: argparse.Namespace) -> int:
         _, waiting, _ = evaluate(snap, args)
         failed = any(c["bucket"] in ("fail", "cancel") for c in snap["checks"])
         unregistered = not snap["checks"] and not args.allow_no_checks and elapsed < NO_CHECKS_GRACE
-        if failed or snap["pr"]["state"] != "OPEN" or not (waiting or unregistered) or elapsed >= args.timeout:
+        pull = snap["pr"]
+        # A conflict can keep checks from ever starting.
+        hopeless = failed or pull["state"] != "OPEN" or pull["isDraft"] or pull["mergeable"] == "CONFLICTING"
+        if hopeless or not (waiting or unregistered) or elapsed >= args.timeout:
             return cmd_status(args)
         time.sleep(args.interval)
 
@@ -405,10 +441,11 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         if git(*here, "status", "--porcelain").stdout.strip():
             kept = "its checkout has uncommitted changes"
         else:
-            git(*here, "switch", base)
+            git(*here, "switch", "--no-overwrite-ignore", base)
             on = base
     if on == base:
-        git(*here, "pull", "--ff-only")
+        git(*here, "fetch")
+        git(*here, "merge", "--ff-only", "--no-overwrite-ignore", "@{upstream}")
         print(f"{base} is up to date in {primary['worktree']}")
     else:
         print(f"{primary['worktree']} stays on {on or 'a detached commit'}; {base} was not updated")
@@ -416,7 +453,9 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         print(f"kept local branch {branch}: {kept}")
         return EXIT_ACTION
     if tip:
-        git("branch", "-D", branch)  # a squash merge is not an ancestor; the checks above make this safe
+        # A squash merge is not an ancestor, so 'branch -d' refuses. This deletes only the commit checked above.
+        git("update-ref", "-d", f"refs/heads/{branch}", tip)
+        git("config", "--remove-section", f"branch.{branch}", ok_codes=(0, 1, 128))
         print(f"deleted local branch {branch} (was {tip[:12]})")
     return EXIT_OK
 
@@ -433,7 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         sub.add_argument("pr", nargs="?", help="PR number, URL or branch (default: the current branch's PR)")
         if name == "cleanup":
             continue
-        sub.add_argument("--head", required=name == "merge", help="the commit that was reviewed")
+        sub.add_argument("--head", required=name == "merge", help="full ID of the commit that was reviewed")
         sub.add_argument("--admin", action="store_true", help="bypass a missing approving review, and nothing else")
         sub.add_argument("--bypass-confirmed", action="store_true",
                          help="the user agreed to merge this PR without a teammate's review")

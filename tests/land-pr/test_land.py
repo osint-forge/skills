@@ -43,9 +43,15 @@ def person(login, kind="User"):
     return {"__typename": kind, "login": login}
 
 
-def thread(login, kind="User", resolved=False):
-    comment = {"url": "https://x.invalid/1", "body": "Please\nfix \x1b[31mthis", "author": person(login, kind)}
-    return {"isResolved": resolved, "path": "a.py", "line": 3, "comments": {"nodes": [comment]}}
+def thread(login, kind="User", resolved=False, replies=(), more=False):
+    comments = [{"url": "https://x.invalid/1", "body": "Please\nfix \x1b[31mthis", "author": author}
+                for author in (person(login, kind), *replies)]
+    return {"isResolved": resolved, "path": "a.py", "line": 3,
+            "comments": {"pageInfo": {"hasNextPage": more}, "nodes": comments}}
+
+
+def reviews(state, *authors):
+    return {"latestOpinionatedReviews": {"nodes": [{"state": state, "author": a} for a in authors]}}
 
 
 class FakeGitHub:
@@ -58,6 +64,7 @@ class FakeGitHub:
             "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "changedFiles": 1, "additions": 2,
             "deletions": 1, "author": {"login": "me"}, "mergeCommit": None, "reviewRequests": {"nodes": []},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
+            "potentialMergeCommit": {"statusCheckRollup": None}, **reviews("APPROVED"),
         }
         self.repo = {
             "visibility": "PUBLIC", "viewerPermission": "ADMIN", "squashMergeAllowed": True,
@@ -69,6 +76,9 @@ class FakeGitHub:
             {"type": "required_status_checks", "parameters": {"required_status_checks": [{"context": "Test"}]}},
         ]
         self.classic = None
+        self.classic_error = "Branch not protected (HTTP 404)"
+        self.impostor = False  # the check called Test comes from another app than the rule asks for
+        self.behind = 0
         self.merges = []
         self.on_poll = None
         self.queue = False
@@ -88,13 +98,17 @@ class FakeGitHub:
                 self.pull |= {"state": "MERGED", "mergeCommit": {"oid": "b" * 40}}
             return ""
         if args[:2] == ("api", "graphql"):
-            repo = copy.deepcopy(self.repo) | {"pullRequest": copy.deepcopy(self.pull)}
+            nodes = [{"name": c["name"], "isRequired": c["name"] in ("Test", "Old") and not self.impostor} for c in self.checks]
+            pull = copy.deepcopy(self.pull) | {"statusCheckRollup": {"contexts": {"nodes": nodes}} if nodes else None}
+            repo = copy.deepcopy(self.repo) | {"pullRequest": pull}
             return json.dumps({"data": {"viewer": {"login": "me"}, "repository": repo}})
+        if "/compare/" in args[-1]:
+            return json.dumps({"behind_by": self.behind})
         if "/rules/branches/" in args[-1]:
             return json.dumps(self.rules)
         if args[-1].endswith("/protection"):
             if self.classic is None:
-                raise land.LandError("gh api failed: Not Found (HTTP 404)")
+                raise land.LandError(f"gh api failed: {self.classic_error}")
             return json.dumps(self.classic)
         raise AssertionError(args)
 
@@ -129,11 +143,19 @@ def test_gate():
     attempt("no --admin: the missing approval blocks", 1, "an approving review is required")
     attempt("not an admin", 1, "you are not an admin", "--admin", repo={"viewerPermission": "WRITE"})
     attempt("a new commit after the review", 1, "not the reviewed", "--admin", pull={"headRefOid": "c" * 40})
+    for bad in ("", HEAD[:7], HEAD[:39]):
+        hub = FakeGitHub()
+        code, out = call(hub, "merge", "7", "--admin", "--interval", "0", f"--head={bad}")
+        check(f"--head must be the full commit, not {bad!r}", code == 1 and not hub.merges, (code, out))
     attempt("a draft", 1, "is a draft", "--admin", pull={"isDraft": True})
     attempt("a closed PR", 1, "the PR is closed", "--admin", pull={"state": "CLOSED"})
     attempt("a conflict", 1, "conflicts with main", "--admin", pull={"mergeable": "CONFLICTING"})
     attempt("behind the base branch", 1, "behind main", "--admin", pull={"mergeStateStatus": "BEHIND"})
-    attempt("requested changes", 1, "requested changes", "--admin", "--bypass-confirmed",
+    strict = [{"type": "required_status_checks", "parameters": {
+        "strict_required_status_checks_policy": True, "required_status_checks": [{"context": "Test"}]}}]
+    attempt("behind while the approval is missing too", 1, "behind main", "--admin", rules=strict, behind=2)
+    attempt("up to date under a strict rule", 0, "merged", "--admin", rules=strict)
+    attempt("requested changes", 1, "changes requested", "--admin", "--bypass-confirmed",
             pull={"reviewDecision": "CHANGES_REQUESTED"})
     attempt("blocked for an unknown reason", 1, "does not know", "--admin", pull={"reviewDecision": "APPROVED"})
     attempt("mergeability never settles", 8, "still working out", "--admin", pull={"mergeable": "UNKNOWN"})
@@ -145,6 +167,14 @@ def test_gate():
     attempt("a cancelled check", 1, "failed checks: Test", "--admin", checks=checks(("Test", "cancel")))
     attempt("a running check", 8, "WAITING Test", "--admin", checks=checks(("Test", "pending")))
     attempt("a required check that never started", 8, "Test (required, not started)", "--admin", checks=checks(("Other", "pass")))
+    attempt("another app's check with a required name", 8, "Test (required, not started)", "--admin", impostor=True)
+    for state, code, text in (("FAILURE", 1, "test merge commit"), ("PENDING", 8, "test merge commit"), ("SUCCESS", 0, "merged")):
+        attempt(f"test merge commit: {state}", code, text, "--admin",
+                pull={"potentialMergeCommit": {"statusCheckRollup": {"state": state}}})
+    for error in ("Resource not accessible by personal access token (HTTP 403)", "Not Found (HTTP 404)"):
+        attempt(f"unreadable protection stops --admin: {error}", 1, "could not be read", "--admin", classic_error=error)
+    attempt("a plan without protection has no rules", 0, "merged", "--admin",
+            classic_error="Upgrade to GitHub Pro or make this repository public to enable this feature. (HTTP 403)")
     attempt("a skipped check is fine", 0, "merged", "--admin", checks=checks(("Test", "pass"), ("Other", "skipping")))
     attempt("no checks at all", 1, "no checks reported", "--admin", checks=[], rules=[])
     attempt("a repository without CI", 0, "merged", "--admin", "--allow-no-checks", checks=[], rules=[])
@@ -167,6 +197,12 @@ def test_people():
     attempt("the user's own handled thread", 0, "merged", "--admin", "--threads-handled", pull=threads(thread("me")))
     attempt("another person's thread always blocks", 1, "from ana", "--admin", "--threads-handled", "--bypass-confirmed",
             pull=threads(thread("ana")))
+    attempt("another person's reply in a bot's thread blocks", 1, "from ana", "--admin", "--threads-handled",
+            pull=threads(thread("bot", "Bot", replies=[person("ana")])))
+    attempt("a thread too long to read blocks", 1, "from unknown", "--admin", "--threads-handled",
+            pull=threads(thread("bot", "Bot", more=True)))
+    attempt("changes requested where no review is required", 1, "changes requested by ana",
+            pull={"reviewDecision": None, "mergeStateStatus": "CLEAN"} | reviews("CHANGES_REQUESTED", person("ana")))
     attempt("a resolved thread is fine", 0, "merged", "--admin", pull=threads(thread("ana", resolved=True)))
     attempt("more threads than were read", 1, "more than 100", "--admin", pull=threads(more=True))
     attempt("threads must be resolved here", 1, "every thread to be resolved", "--admin", "--threads-handled",
@@ -179,7 +215,7 @@ def test_people():
 
     def recent(*authors):
         return {"pullRequests": {"nodes": [
-            {"latestReviews": {"nodes": [{"state": "APPROVED", "author": a}]}} for a in authors]}}
+            reviews("APPROVED", a) for a in authors]}}
 
     attempt("a team repository", 1, "a team reviews here", "--admin", repo=recent(*[person("ana")] * 3))
     attempt("a team repository, confirmed", 0, "merged", "--admin", "--bypass-confirmed", repo=recent(*[person("ana")] * 3))
@@ -210,6 +246,11 @@ def test_merge_and_wait():
     hub.on_poll = progress(["pending", "fail"])
     code, out = call(hub, "wait", "7", "--interval", "0")
     check("wait stops at the first failure", code == 1 and "FAILED Test" in out, (code, out))
+    hub = FakeGitHub()
+    hub.on_poll = progress(["pending"])
+    hub.pull["mergeable"] = "CONFLICTING"
+    code, out = call(hub, "wait", "7", "--admin", "--interval", "0")
+    check("wait does not sit on a conflict", code == 1 and "conflicts with main" in out, (code, out))
     hub = FakeGitHub()
     hub.on_poll = progress(["pending"])
     code, out = call(hub, "wait", "7", "--admin", "--interval", "0", "--timeout", "0")
@@ -286,6 +327,20 @@ def test_local(root):
           and git(repo, "rev-parse", "HEAD") == git(remote, "rev-parse", "main"), (code, out))
     code, out = call(hub, "cleanup", "7")
     check("cleanup can run twice", code == 0, (code, out))
+
+    # A file ignored here but added on the base branch must survive.
+    hub, head = merged_branch()
+    other = root / "other"
+    (repo / ".git" / "info" / "exclude").write_text("local.cfg\n", encoding="utf-8")
+    (repo / "local.cfg").write_text("mine", encoding="utf-8")
+    commit(other, "local.cfg")
+    git(other, "push", "-q")
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup does not overwrite an ignored file", code == 2 and (repo / "local.cfg").read_text() == "mine"
+          and land.branch_tip("fix") == head, (code, out))
+    (repo / "local.cfg").unlink()
+    code, out = call(hub, "cleanup", "7")
+    check("cleanup finishes once the file is moved", code == 0 and land.branch_tip("fix") is None, (code, out))
 
     hub, head = merged_branch()
     git(repo, "switch", "-q", "main")

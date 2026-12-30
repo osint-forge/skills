@@ -15,11 +15,11 @@ approving review, it merges with your admin rights.
 - the PR has commits that were not reviewed, or your local branch has unpushed ones;
 - a check failed, is still running, or is required but never started;
 - the PR is a draft, conflicts with its base branch or is behind a base that requires it;
-- a reviewer requested changes or still has an open thread, or a requested review is
-  missing;
-- other people approved at least 3 of the last 20 merged PRs, because a team reviews
+- someone requested changes, commented in a thread that is still open, or was asked for a
+  review and has not given one;
+- other people approved at least 3 of the 20 newest merged PRs, because a team reviews
   there, until you agree to go ahead without them;
-- an admin merge would also bypass a rule the script cannot check, such as signed commits.
+- an admin merge would also bypass a rule the script cannot check, such as signed commits, or the rules cannot be read.
 
 It never force-pushes, and never replies to or resolves review comments.
 
@@ -52,7 +52,7 @@ The script talks only to GitHub, through `gh` and `git`. It writes no files of i
 
 ```bash
 uv run scripts/land.py status 123
-uv run scripts/land.py wait 123
+uv run scripts/land.py wait 123 --admin
 uv run scripts/land.py merge 123 --head <commit> --admin
 uv run scripts/land.py cleanup 123
 ```
