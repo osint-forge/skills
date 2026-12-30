@@ -94,7 +94,9 @@ blocker), so scores from different members are comparable.
 - **Don't change what is being reviewed.** Members read the throwaway worktree, so you
   may start fixes in the user's checkout meanwhile; after `prepare --in-place`, edit
   nothing until the round ends. `run` refuses to start when the reviewed checkout
-  changed since `prepare`; run `prepare` again.
+  changed since `prepare`, and starts no new round when the PR got new commits (a rerun
+  into an existing round only warns). Run `prepare` again, and check that it succeeded
+  before you `run`.
 - **Re-run failed members** with `--retry-failed`: it reruns the latest round's members
   that timed out, errored or gave no verdict, into that round, as they ran. It leaves out
   a member whose quota has not reset yet; report that member as unavailable. For one
