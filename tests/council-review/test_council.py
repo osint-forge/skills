@@ -967,7 +967,7 @@ effort = "low"
             council.write_scores(out)
         check("a round with malformed results is left out", "round 99 is left out" in shown.getvalue(), damaged)
     scores = (out / "scores.md").read_text(encoding="utf-8")
-    check("scores.md names a damaged round", "is damaged: round 99" in scores, scores)
+    check("scores.md names a damaged round", "Rounds left out (damaged results.json): 99" in scores, scores)
     check("a damaged latest round hides the older target result",
           "Target not checked: the latest round, 99, is damaged." in scores and scores.count("Target ") == 1, scores)
     council.shutil.rmtree(corrupt)

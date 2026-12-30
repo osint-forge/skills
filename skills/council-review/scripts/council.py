@@ -1463,9 +1463,9 @@ def write_scores(out: Path) -> Path:
     if excluded:
         lines += ["", "Excluded: " + ", ".join(sorted(excluded))]
     if damaged:
-        lines += ["", f"Left out, results.json is damaged: round {', '.join(map(str, damaged))}"]
+        lines += ["", f"Rounds left out (damaged results.json): {', '.join(map(str, damaged))}"]
     if rounds and rounds[-1].get("target") is not None:
-        if damaged and damaged[-1] > rounds[-1]["round"]:  # an older round's result would look current
+        if max(found) in damaged:  # an older round's result would look current
             lines += ["", f"Target not checked: the latest round, {damaged[-1]}, is damaged."]
         else:
             lines += ["", target_line(rounds[-1])]
