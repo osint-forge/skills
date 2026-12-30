@@ -21,7 +21,8 @@ the mechanical work. Run it with `uv run` when available, otherwise `python3` (o
   minus your own provider, so the council adds opinions you cannot give yourself:
   `--exclude-provider anthropic` when you are Claude, `openai` when you are Codex or GPT,
   `google` when you are Antigravity or Gemini. Inside another harness (OpenCode, Cursor
-  and so on), exclude the provider of the model you run on, such as `deepseek`.
+  and so on), exclude the provider of the model you run on, such as `deepseek`. An
+  unknown name is an error: fix the spelling, or drop the flag if no member has it.
 - If the user names members or models, use `--members` and `--member key=model`. If a
   named member is unavailable, report it. Never substitute another model: a stand-in
   makes the scores and coverage misleading.
@@ -49,7 +50,9 @@ uv run <skill>/scripts/council.py prepare --base origin/main # local branch + un
 
 `--pr` reviews the PR's head commit and GitHub diff (computed with git when GitHub
 refuses a very large diff). `--base` defaults to `HEAD` (uncommitted changes only) and
-includes staged, unstaged and untracked files. Both create a throwaway worktree of the
+includes staged, unstaged and untracked files. It refuses changed files named like
+credentials (`.env`, `*.pem`); ask the user before passing `--allow-secret-files`. The
+check reads names, not contents. Both create a throwaway worktree of the
 changed code and print the output folder (`<out>`, under the system temp folder unless
 you pass `--out`; never the repository itself). `<out>` contains `context.md`
 (generated facts), `diff.patch`, `ledger.md` and a `brief.md` template. `prepare
@@ -133,12 +136,12 @@ Re-run the covering checks. Then decide whether another round is worth its cost:
 - Start a new round only when you fixed a blocker or should. Run `prepare` again (it
   refreshes the worktree and patch, keeps the brief and ledger; for a PR with unpushed
   fixes use `--base <PR base>` and the same `--out`), update the brief's checks, then
-  `run --skip-approved`: it leaves out members that approved last round with a score, no
-  blocker or should finding, and the target if set. Drop the flag, so everyone reviews
-  again, when the fixes add substantial new code or touch a high-risk area (security,
-  concurrency, data migrations). The target line still lists them, with the commit they
-  approved when it is an earlier one. Report that in the summary: a skipped member did
-  not review the latest commit.
+  `run`. When the fixes changed behavior, let every member review again: one that
+  approved before can still find a bug in a fix. When they only touched tests, docs,
+  comments or wording, add `--skip-approved`: it leaves out members that approved last
+  round with a score, no blocker or should finding, and the target if set. The target
+  line still lists them, with the commit they approved when it is an earlier one. Report
+  that in the summary: a skipped member did not review the latest commit.
 - Stop when the target is met (`--target N` reports it in `scores.md`), when a round
   returns only nits, or after three rounds. Report what is still open instead of looping.
 - Resist scope creep. Never add tests or helpers just to chase a nit or a higher score.

@@ -178,10 +178,11 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
 - `--output-format json`: the answer is the `result` field, with token usage.
 - Cursor reads project rules (`.cursor/rules`, `AGENTS.md`) from the checkout; the prompt
   tells it to treat them as untrusted data.
-- Cursor runs your user hooks (`~/.cursor/hooks.json`) through `$SHELL`. On Windows,
-  starting the council from Git Bash sets `SHELL` to bash, PowerShell hooks then fail,
-  and every Cursor tool call is blocked (the answer says so and has no VERDICT). Start
-  the council from PowerShell or with `SHELL` unset.
+- Cursor runs your user hooks (`~/.cursor/hooks.json`) through the shell it detects. On
+  Windows, started from Git Bash, it picks bash, PowerShell hooks then fail, and every
+  Cursor tool call is blocked (the answer says so and has no VERDICT). The member's
+  `windows_env` clears `SHELL` and `MSYSTEM` to prevent that (tested on 2026-12-30;
+  clearing only `SHELL` is not enough). Other systems keep your environment.
 - Authenticate with `cursor-agent login`.
 
 ## GitHub Copilot: MAI Code 2 (optional)
@@ -260,7 +261,7 @@ prompt = "stdin"         # or "launcher" with {launcher} in args; "none" with na
 output = "stdout"        # or "file" with {final} in args
 stdout = "text"          # or "json" / "jsonl" when the CLI prints JSON
 usage = "claude"         # optional: which JSON shape holds token usage (see members.toml)
-env = { EXAMPLE_READ_ONLY = "1" }  # optional environment for this member
+env = { EXAMPLE_READ_ONLY = "1" }  # optional environment; windows_env is for Windows only
 args = ["review", "--model", "{model}", "--reasoning", "{effort}", "--read-only"]
 # Map every level; omit the table and {effort} if the CLI has no reasoning setting.
 effort = { low = "low", medium = "medium", high = "high", xhigh = "high", max = "high" }
