@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -498,6 +499,29 @@ with tempfile.TemporaryDirectory() as tmp:
     with contextlib.redirect_stdout(printed):
         council.plan_retry(retry_args, fake_out, {"head": "h"})
     check("retry: a timed-out member gets a --timeout hint", "D timed out" in printed.getvalue() and "--timeout" in printed.getvalue(), printed.getvalue())
+    # Quota errors, as Antigravity and Copilot word them.
+    now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    agy = 'AGY_ERROR: {"short_error":"RESOURCE_EXHAUSTED (code 429): Individual quota reached. Resets in 5h27m34s."}'
+    check("quota: the reset time is read",
+          council.quota_error(agy, now) == ("quota reached, resets in 5h27m34s", "2026-01-01T05:27:34+00:00"), council.quota_error(agy, now))
+    check("quota: no reset time", council.quota_error("You have exceeded your monthly quota (Request ID: x)", now) == ("quota reached", None))
+    check("quota: other errors are not quota errors",
+          not any(council.quota_error(e, now) for e in ("error: model not found", "RESOURCE_EXHAUSTED: server overloaded")))
+
+    def quota_round(resets: datetime) -> tuple[list[str] | None, str]:
+        limited = answer("a", None, status="error", verdict=None) | {"quota_resets_at": resets.isoformat()}
+        (fake_out / "round-1" / "results.json").write_text(json.dumps({"round": 1, "head": "h", "results": [
+            limited, answer("d", None, status="error", verdict=None)]}), encoding="utf-8")
+        fresh = argparse.Namespace(**{**vars(retry_args), "members": None, "member": None, "member_effort": None, "round": None})
+        shown = io.StringIO()
+        with contextlib.redirect_stdout(shown):
+            return council.plan_retry(fresh, fake_out, {"head": "h"}), shown.getvalue()
+
+    current = datetime.now(timezone.utc)
+    planned, shown = quota_round(current + timedelta(hours=1))
+    check("retry: a member waiting for its quota is left out", planned == ["d"] and "not retrying A" in shown, (planned, shown))
+    planned, shown = quota_round(current - timedelta(hours=1))
+    check("retry: a member whose quota has reset is rerun", planned == ["a", "d"] and "not retrying" not in shown, (planned, shown))
 none_but = council.parse_review("VERDICT: CHANGES\nSCORE: 6/10\nFINDINGS:\nNone of these block merge, but:\n")
 check("parse: 'None of these...' is not 'no findings'", not none_but["no_findings"], none_but)
 check("parse: link claim is clean", linked["findings"][0]["claim"] == "One.", linked["findings"][0])
@@ -691,6 +715,14 @@ model = "m"
 default = false
 args = ["-c", "print('VERDICT: APPROVE\\\\nSCORE: 10/10\\\\nFINDINGS: none')"]
 
+[members.limited]
+label = "Limited"
+provider = "k"
+command = {py}
+model = "m"
+default = false
+args = ["-c", "import sys; sys.exit('Individual quota reached. Resets in 2h5m.')"]
+
 [members.approver]
 label = "Approver"
 provider = "h"
@@ -816,6 +848,16 @@ effort = "low"
     check("--round: an explicit target wins, and a member that ran is no longer excluded",
           rerun_record() == ([], 7, ["security"]), rerun_record())
     run_main("cleanup", "--out", str(rerun_out), "--all")
+
+    # A member out of quota is reported as such and not retried before the reset.
+    code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "limited", "--round", "50")
+    limited = json.loads((out / "round-50" / "results.json").read_text(encoding="utf-8"))["results"][0]
+    check("quota error is reported with its reset", code == 2 and "quota reached, resets in 2h5m" in stdout
+          and limited["status"] == "error" and limited.get("quota_resets_at"), (code, stdout, limited))
+    code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--retry-failed")
+    limited = json.loads((out / "round-50" / "results.json").read_text(encoding="utf-8"))["results"][0]
+    check("--retry-failed waits for the quota; no usable review exits 2", code == 2 and "not retrying Limited" in stdout and "attempts" not in limited, stdout)
+    council.shutil.rmtree(out / "round-50")
 
     # A ledger with decisions reaches reviewers, with the target and focus recorded.
     ledger_path = out / "ledger.md"

@@ -29,7 +29,7 @@ import threading
 import time
 import tomllib
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 SKILL_DIR = Path(__file__).resolve().parents[1]
@@ -857,6 +857,32 @@ def write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="")
 
 
+QUOTA_RE = re.compile(r"\bquota (?:reached|exceeded)\b|\bexceeded your (?:\w+ )?quota\b", re.I)
+RESETS_RE = re.compile(r"\bresets in ((?:\d+[dhms])+)", re.I)
+
+
+def quota_error(line: str, now: datetime) -> tuple[str, str | None] | None:
+    """(message, reset time or None) when a CLI's last stderr line says its quota ran out."""
+    if not QUOTA_RE.search(line):
+        return None
+    match = RESETS_RE.search(line)
+    if not match:
+        return "quota reached", None
+    units = {"d": "days", "h": "hours", "m": "minutes", "s": "seconds"}
+    parts = re.findall(r"(\d+)([dhms])", match.group(1).lower())
+    try:
+        resets = now + timedelta(**{units[unit]: int(count) for count, unit in parts})
+    except OverflowError:
+        return "quota reached", None
+    return f"quota reached, resets in {match.group(1)}", resets.isoformat(timespec="seconds")
+
+
+def quota_wait(result: dict, now: datetime) -> bool:
+    """True while a member's quota is known not to have reset yet."""
+    resets = result.get("quota_resets_at")
+    return bool(resets) and datetime.fromisoformat(resets) > now
+
+
 def run_member(
     key: str,
     member: dict,
@@ -987,6 +1013,10 @@ def run_member(
         tail = [line.strip() for line in read_text(stderr_path).splitlines() if line.strip()]
         if tail:
             result["stderr_tail"] = tail[-1][:200]
+            if quota := quota_error(tail[-1], datetime.now(timezone.utc)):
+                result["error"] = f"{quota[0]}; see {stderr_path.name}"
+                if quota[1]:
+                    result["quota_resets_at"] = quota[1]
     elif member.get("native"):
         # The CLI's own review has its own format and no score; the host reads it in full.
         # Nothing is parsed from it: its labels ([P1], say) are not council severities, and a
@@ -1622,7 +1652,8 @@ def load_round(out: Path, number: int | None) -> tuple[int, dict]:
 def plan_retry(args: argparse.Namespace, out: Path, session: dict) -> list[str] | None:
     """Point args at the round's failed members, with the round's own models and settings.
 
-    Returns their keys, or None when nothing in the round failed.
+    Members whose quota has not reset yet are left out: they would only fail again.
+    Returns the keys to rerun, or None when there are none.
     """
     chosen = [args.members, args.preset, args.member, args.member_effort, args.effort, args.exclude_provider]
     if any(chosen) or args.skip_approved:
@@ -1631,6 +1662,10 @@ def plan_retry(args: argparse.Namespace, out: Path, session: dict) -> list[str] 
     if data.get("head", "").lower() != session["head"].lower():
         raise CouncilError(f"round {number} reviewed another commit; start a new round instead")
     failed = [r for r in data["results"] if r["status"] in FAILED_STATUSES]
+    now = datetime.now(timezone.utc)
+    for result in (r for r in failed if quota_wait(r, now)):
+        say(f"not retrying {result['label']}: its quota resets at {result['quota_resets_at']}")
+    failed = [r for r in failed if not quota_wait(r, now)]
     if not failed:
         return None
     args.round = number
@@ -1693,8 +1728,9 @@ def cmd_run(args: argparse.Namespace) -> int:
     checkout, inputs, repo = Path(session["checkout"]), Path(session["inputs"]), Path(session["repo"])
     if args.retry_failed:
         if plan_retry(args, out, session) is None:
-            say(f"no failed members in round {load_round(out, args.round)[0]}; nothing to retry")
-            return EXIT_OK
+            number, data = load_round(out, args.round)
+            say(f"no failed members to rerun in round {number}; nothing to retry")
+            return EXIT_OK if any(r["status"] in ("ok", "native") for r in data["results"]) else EXIT_NO_REVIEWS
     elif args.skip_approved and args.round is not None:
         raise CouncilError("--skip-approved starts a new round; drop --round")
     elif args.round is not None and (out / f"round-{args.round}" / RESULTS_FILE).is_file():

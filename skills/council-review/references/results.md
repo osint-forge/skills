@@ -26,6 +26,8 @@ Per member:
 - `elapsed_s`: wall time.
 - `error` and, when the CLI exited with an error, `stderr_tail`: the last line of its
   stderr, usually the sign-in or model error.
+- `quota_resets_at`: when the member's quota resets (UTC), if it ran out and its CLI says
+  when. `--retry-failed` leaves the member out until then.
 - `usage`: `input_tokens` (cached input included), `output_tokens`, and `cost_usd` or
   `premium_requests` when the CLI reports them; `null` when it reports nothing. A member
   that timed out keeps the usage it reported before it was stopped, and a rerun into
