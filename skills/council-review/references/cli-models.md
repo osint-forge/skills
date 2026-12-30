@@ -39,6 +39,7 @@ level in the model ID. The OpenCode models map to the variants they have:
 | `qwen4-max` | low, high, xhigh | `#low` | `#xhigh` | `#xhigh` |
 | `grok-4.7` | low, medium, high, xhigh | `#medium` | `#xhigh` | `#xhigh` |
 | `minimax-m4` | all five | `#medium` | `#xhigh` | `#max` |
+| `muse-ember-1.1` | all five | `#medium` | `#xhigh` | `#max` |
 
 `--member-effort key=level` sets one member's level, for example a slow member at
 `medium` while the others run at `high`.
@@ -202,7 +203,7 @@ OpenCode variant above was probed with `opencode run --model <id>#<variant>`.
 
 ## More OpenCode models (optional)
 
-`kimi`, `glm`, `qwen`, `grok` and `minimax` run through OpenCode exactly like the
+`kimi`, `glm`, `qwen`, `grok`, `minimax` and `muse` run through OpenCode exactly like the
 DeepSeek member, with the same flags and caveats, and each has its own provider so it
 adds an independent opinion. They use the `opencode-go` subscription. Variants per model
 are in the effort table above.
