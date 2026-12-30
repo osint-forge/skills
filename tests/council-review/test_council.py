@@ -798,13 +798,18 @@ effort = "low"
         data = json.loads((rerun_out / "round-1" / "results.json").read_text(encoding="utf-8"))
         return [e["key"] for e in data["excluded"]], data["target"], data["focus"]
 
+    def attempts(key: str) -> int:
+        data = json.loads((rerun_out / "round-1" / "results.json").read_text(encoding="utf-8"))
+        return next(r.get("attempts", 1) for r in data["results"] if r["key"] == key)
+
     kept = (["approver"], 8, ["security"])
     check("rerun: the first run records its settings", rerun_record() == kept, rerun_record())
     run_main(*rerun_base, "--retry-failed")
-    check("--retry-failed keeps excluded, target and focus", rerun_record() == kept, rerun_record())
+    check("--retry-failed keeps excluded, target and focus",
+          rerun_record() == kept and attempts("garbage") == 2, rerun_record())
     check("scores.md still lists the excluded member", "Excluded: Approver" in (rerun_out / "scores.md").read_text(encoding="utf-8"))
     run_main(*rerun_base, "--round", "1", "--members", "good")
-    check("--round keeps excluded, target and focus", rerun_record() == kept, rerun_record())
+    check("--round keeps excluded, target and focus", rerun_record() == kept and attempts("good") == 2, rerun_record())
     check("--round gives the rerun member the round's focus",
           "security" in (rerun_out / "round-1" / "prompt-good.md").read_text(encoding="utf-8"))
     run_main(*rerun_base, "--round", "1", "--members", "approver", "--target", "7")
