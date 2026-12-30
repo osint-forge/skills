@@ -162,7 +162,7 @@ for label, call in [
     ("unknown member is an error", lambda: council.select_members(members, ["nope"], None, None)),
     ("excluding everyone is an error", lambda: council.select_members(members, ["codex"], None, ["openai"])),
     ("a misspelled exclusion is an error", lambda: council.select_members(members, None, None, ["antropic"])),
-    ("an empty exclusion is an error", lambda: council.select_members(members, None, None, [""])),
+    ("an empty exclusion is an error", lambda: council.select_members(members, None, None, ["openai", ""])),
     ("overriding an excluded member is an error", lambda: council.select_members(members, None, ["claude=x"], ["claude"])),
 ]:
     try:

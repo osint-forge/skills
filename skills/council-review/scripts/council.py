@@ -285,7 +285,7 @@ def select_members(
     if unknown:
         raise CouncilError(f"unknown member(s): {', '.join(unknown)}; known: {', '.join(members)}")
     drop = {e.lower() for e in split_list(exclude)}
-    if exclude and not drop:  # an unset shell variable, say
+    if not all(split_list([value]) for value in exclude or []):  # an unset shell variable, say
         raise CouncilError("--exclude-provider needs a provider or member key")
     # A misspelled exclusion must not send the change to the provider it was meant to keep out.
     providers = {m["provider"].lower() for m in members.values()}
