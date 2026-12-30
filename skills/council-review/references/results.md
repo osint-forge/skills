@@ -61,9 +61,12 @@ effort. Report it unchanged. A "Usage" table follows with each member's tokens a
 summed over all rounds, as each CLI reports them; CLIs count differently, so compare
 sizes, not exact numbers. With `--target N`, it ends with whether every member of the
 latest round scored at least N; a member that failed or has no score has not met it, nor has one that
-approves while listing a blocker or should (its cell says "but lists a ..."), and members
+approves while listing a blocker, a should or a finding of unknown severity (its cell says
+"but lists a ..."), and members
 skipped by `--skip-approved` are listed with the score they approved with. Native
 members do not count toward the target, and a round of only native members meets none.
+A round whose `results.json` is damaged is named as left out; if it is the latest one, the
+target is not checked.
 
 ## Score scale
 
