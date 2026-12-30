@@ -55,9 +55,10 @@ def reviews(state, *authors):
                                          "nodes": [{"state": state, "author": a} for a in authors]}}
 
 
-def check_run(name, status, conclusion, required=True, app="ci", when="2026-01-01T00:00:00Z"):
+def check_run(name, status, conclusion, required=True, app=1, when="2026-01-01T00:00:00Z", workflow="CI"):
     return {"name": name, "status": status, "conclusion": conclusion, "isRequired": required, "startedAt": when,
-            "checkSuite": {"app": {"slug": app}}}
+            "completedAt": None, "link": "https://x.invalid/2", "checkSuite": {
+                "app": {"databaseId": app}, "workflowRun": {"event": "pull_request", "workflow": {"name": workflow}}}}
 
 
 class FakeGitHub:
@@ -70,7 +71,8 @@ class FakeGitHub:
             "mergeStateStatus": "BLOCKED", "reviewDecision": "REVIEW_REQUIRED", "changedFiles": 1, "additions": 2,
             "deletions": 1, "author": {"login": "me"}, "mergeCommit": None, "reviewRequests": {"pageInfo": {"hasNextPage": False}, "nodes": []},
             "reviewThreads": {"pageInfo": {"hasNextPage": False}, "nodes": []},
-            "potentialMergeCommit": {"statusCheckRollup": None}, **reviews("APPROVED"),
+            "potentialMergeCommit": {"statusCheckRollup": None}, "baseRef": {"branchProtectionRule": None},
+            **reviews("APPROVED"),
         }
         self.repo = {
             "visibility": "PUBLIC", "viewerPermission": "ADMIN", "squashMergeAllowed": True,
@@ -83,7 +85,7 @@ class FakeGitHub:
         ]
         self.classic = None
         self.classic_error = "Branch not protected (HTTP 404)"
-        self.runs = None  # GitHub's own list of checks, when it differs from the one gh prints
+        self.runs = None  # check runs to use instead of the simple list above
         self.more_checks = False
         self.behind = 0
         self.merges = []
@@ -91,12 +93,6 @@ class FakeGitHub:
         self.queue = False
 
     def __call__(self, *args):
-        if args[:2] == ("pr", "checks"):
-            if self.on_poll:
-                self.on_poll(self)
-            if not self.checks:
-                raise land.LandError("gh pr checks failed: no checks reported on the 'fix' branch")
-            return json.dumps(self.checks)
         if args[:2] == ("pr", "view"):
             return json.dumps({"url": URL, "state": self.pull["state"], "mergeCommit": self.pull["mergeCommit"]})
         if args[:2] == ("pr", "merge"):
@@ -105,6 +101,8 @@ class FakeGitHub:
                 self.pull |= {"state": "MERGED", "mergeCommit": {"oid": "b" * 40}}
             return ""
         if args[:2] == ("api", "graphql"):
+            if self.on_poll:
+                self.on_poll(self)
             state = {"pass": ("COMPLETED", "SUCCESS"), "fail": ("COMPLETED", "FAILURE"), "pending": ("IN_PROGRESS", None),
                      "cancel": ("COMPLETED", "CANCELLED"), "skipping": ("COMPLETED", "SKIPPED")}
             nodes = self.runs if self.runs is not None else [
@@ -139,7 +137,7 @@ def attempt(name, code, text, *flags, pull=None, repo=None, **fields):
     hub.repo |= repo or {}
     for key, value in fields.items():
         setattr(hub, key, value)
-    got, out = call(hub, "merge", "7", "--head", HEAD, "--interval", "0", *flags)
+    got, out = call(hub, "merge", "7", "--head", HEAD, "--base", "main", "--interval", "0", *flags)
     check(name, got == code and text in out and bool(hub.merges) == (code == 0), (got, out, hub.merges))
     return hub, out
 
@@ -156,7 +154,7 @@ def test_gate():
     attempt("a new commit after the review", 1, "not the reviewed", "--admin", pull={"headRefOid": "c" * 40})
     for bad in ("", HEAD[:7], HEAD[:39]):
         hub = FakeGitHub()
-        code, out = call(hub, "merge", "7", "--admin", "--interval", "0", f"--head={bad}")
+        code, out = call(hub, "merge", "7", "--base", "main", "--admin", "--interval", "0", f"--head={bad}")
         check(f"--head must be the full commit, not {bad!r}", code == 1 and not hub.merges, (code, out))
     attempt("a draft", 1, "is a draft", "--admin", pull={"isDraft": True})
     attempt("a closed PR", 1, "the PR is closed", "--admin", pull={"state": "CLOSED"})
@@ -179,12 +177,26 @@ def test_gate():
     attempt("a running check", 8, "WAITING Test", "--admin", checks=checks(("Test", "pending")))
     attempt("a required check that never started", 8, "Test (required, not started)", "--admin", checks=checks(("Other", "pass")))
     attempt("another app's check with a required name", 8, "Test (required, not started)", "--admin",
-            runs=[check_run("Test", "COMPLETED", "SUCCESS", required=False, app="other")])
+            runs=[check_run("Test", "COMPLETED", "SUCCESS", required=False, app=2)])
     failed = check_run("Test", "COMPLETED", "FAILURE")
-    attempt("gh shows another app's pass, but the required check failed", 1, "failed checks: Test", "--admin",
-            runs=[failed, check_run("Test", "COMPLETED", "SUCCESS", required=False, app="other", when="2026-01-02T00:00:00Z")])
+    attempt("another app's newer pass does not hide a failed check", 1, "failed checks: Test", "--admin",
+            runs=[failed, check_run("Test", "COMPLETED", "SUCCESS", required=False, app=2, when="2026-01-02T00:00:00Z")])
     attempt("a newer run of the same check counts", 0, "merged", "--admin",
             runs=[check_run("Test", "COMPLETED", "SUCCESS", when="2026-01-02T00:00:00Z"), failed])
+    attempt("the same name in another workflow does not hide a failure", 1, "failed checks: Extra", "--admin",
+            runs=[check_run("Test", "COMPLETED", "SUCCESS"), check_run("Extra", "COMPLETED", "FAILURE", required=False),
+                  check_run("Extra", "COMPLETED", "SUCCESS", required=False, workflow="Other", when="2026-01-02T00:00:00Z")])
+    attempt("a cancelled run without times does not hide its rerun", 0, "merged", "--admin",
+            runs=[check_run("Test", "COMPLETED", "SUCCESS"), check_run("Test", "COMPLETED", "CANCELLED", when=None)])
+    both = [{"type": "required_status_checks", "parameters": {
+        "required_status_checks": [{"context": "Test", "integration_id": 1}, {"context": "Test", "integration_id": 2}]}}]
+    attempt("the same name required from two apps", 8, "Test (required, not started)", "--admin", rules=both)
+    attempt("reported by both apps", 0, "merged", "--admin", rules=both,
+            runs=[check_run("Test", "COMPLETED", "SUCCESS", app=1), check_run("Test", "COMPLETED", "SUCCESS", app=2)])
+    attempt("required deployments stop --admin", 1, "required_deployments", "--admin",
+            pull={"baseRef": {"branchProtectionRule": {"requiresDeployments": True}}})
+    attempt("the PR was pointed at another branch", 1, "now for release", "--admin", pull={"baseRefName": "release"})
+    attempt("the merge state never settles", 8, "still working out", "--admin", pull={"mergeStateStatus": "UNKNOWN"})
     attempt("a rerun that has not started counts", 8, "WAITING Test", "--admin",
             runs=[check_run("Test", "QUEUED", None, when=None), failed])
     attempt("a required commit status that failed", 1, "failed checks: Test", "--admin",
@@ -248,12 +260,16 @@ def test_people():
     attempt("a requested reviewer has not answered", 1, "review from ana", "--admin", pull=asked)
     attempt("the user agreed to go ahead", 0, "merged", "--admin", "--bypass-confirmed", pull=asked)
 
-    def recent(*authors):
+    def recent(*authors, by=person("me")):
         return {"pullRequests": {"nodes": [
-            reviews("APPROVED", a) for a in authors]}}
+            reviews("APPROVED", a) | {"author": by} for a in authors]}}
 
     attempt("a team repository", 1, "a team reviews here", "--admin", repo=recent(*[person("ana")] * 3))
     attempt("a team repository, confirmed", 0, "merged", "--admin", "--bypass-confirmed", repo=recent(*[person("ana")] * 3))
+    attempt("the user reviews teammates here", 1, "a team reviews here", "--admin",
+            repo=recent(*[person("me")] * 3, by=person("ana")))
+    attempt("the user approving a bot's PRs is not a team", 0, "merged", "--admin",
+            repo=recent(*[person("me")] * 5, by=person("deps", "Bot")))
     attempt("approvals by bots and the user are not a team", 0, "merged", "--admin",
             repo=recent(*[person("bot", "Bot")] * 5, *[person("me")] * 5))
 
@@ -264,7 +280,7 @@ def test_merge_and_wait():
     attempt("no squash: the next allowed method", 0, "merged (merge", "--admin", repo={"squashMergeAllowed": False})
     hub = FakeGitHub()
     hub.queue = True
-    code, out = call(hub, "merge", "7", "--head", HEAD, "--admin", "--interval", "0")
+    code, out = call(hub, "merge", "7", "--head", HEAD, "--base", "main", "--admin", "--interval", "0")
     check("a merge that has not finished is not reported as merged", code == 8 and "merge queue" in out, (code, out))
 
     def progress(steps):
@@ -353,7 +369,7 @@ def test_local(root):
 
     unpushed = commit(repo, "unpushed")
     hub.pull["state"] = "OPEN"
-    code, out = call(hub, "merge", "7", "--head", head, "--admin", "--interval", "0")
+    code, out = call(hub, "merge", "7", "--head", head, "--base", "main", "--admin", "--interval", "0")
     check("unpushed commits block the merge", code == 1 and "does not contain" in out and not hub.merges, (code, out))
     hub.pull["state"] = "MERGED"
     code, out = call(hub, "cleanup", "7")

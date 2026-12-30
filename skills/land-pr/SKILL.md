@@ -85,11 +85,11 @@ write your own polling loop. If a check has not started or moved in 30 minutes, 
 ## 5. Merge
 
 ```bash
-uv run <skill>/scripts/land.py merge 123 --head <reviewed commit> --admin
+uv run <skill>/scripts/land.py merge 123 --head <reviewed commit> --base <reviewed base branch> --admin
 ```
 
 `--head` is the full ID of the commit you reviewed, never one you just read from `status` to get past
-an error. `--admin` only fills in for a missing approval; the script leaves it out when it
+an error; `--base` is the branch you reviewed it against. `--admin` only fills in for a missing approval; the script leaves it out when it
 is not needed. If it prints `BLOCKED`, fix the cause or ask. These flags record a fact, so
 pass each one only when it is true:
 
