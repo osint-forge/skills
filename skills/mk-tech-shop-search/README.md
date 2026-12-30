@@ -98,7 +98,7 @@ uv run tests/test_skill_meta.py                       # repo-wide skill checks: 
 ```
 
 Or run the whole repository suite with `uv run tests/run_all.py`. CI runs the tests on
-Ubuntu and Windows with Python 3.13.
+Ubuntu, Windows and macOS with Python 3.13.
 
 ### Shop clients
 

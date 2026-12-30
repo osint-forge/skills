@@ -162,6 +162,7 @@ for label, call in [
     ("unknown member is an error", lambda: council.select_members(members, ["nope"], None, None)),
     ("excluding everyone is an error", lambda: council.select_members(members, ["codex"], None, ["openai"])),
     ("a misspelled exclusion is an error", lambda: council.select_members(members, None, None, ["antropic"])),
+    ("an empty exclusion is an error", lambda: council.select_members(members, None, None, [""])),
     ("overriding an excluded member is an error", lambda: council.select_members(members, None, ["claude=x"], ["claude"])),
 ]:
     try:
@@ -552,12 +553,13 @@ check("brief comment has no placeholder marker", "TODO(agent)" not in comment)
 code, _, _ = run_main("run", "--bogus")
 check("usage errors exit 1, not 2", code == 1, code)
 
-secret = [".env", "api/.env.local", "prod.env", "certs/Server.PEM", "id_ed25519", "config/secrets.yaml", "credentials.json"]
-plain = [".env.example", "api/.env.sample", "env.py", "src/environment.ts", "keys.py", "id_rsa.pub", "secrets.py", "monkey.txt"]
+secret = [".env", "api/.env.local", "prod.env", "certs/Server.PEM", "id_ed25519", "config/secrets.yaml", "credentials.json",
+          ".env.production.local", "prod.env.local", ".envrc", "client_secret_1.json", "AuthKey.p8"]
+plain = [".env.example", "api/.env.sample", "env.py", "src/environment.ts", "keys.py", "id_rsa.pub", "secrets.py", "monkey.txt", "vite.env.d.ts", "env"]
 check("secret file names are recognized, templates and code are not",
       council.secret_files(secret + plain) == secret, council.secret_files(secret + plain))
 
-both = {"env": {"A": "1", "B": "1"}, "windows_env": {"B": "2"}}
+both = {"env": {"A": "1", "B": "1"}, "windows_env": {"b": "2"}}
 real_os_name = council.os.name
 try:
     council.os.name = "nt"
@@ -1053,6 +1055,16 @@ effort = "low"
     check("--allow-secret-files includes it", code == 0 and "local.env" in (secret_out / "diff.patch").read_text(encoding="utf-8"), stderr)
     run_main("cleanup", "--out", str(secret_out), "--all")
     (repo / "local.env").unlink()
+
+    # Renaming a tracked credential file still shows its old lines, so its old name counts.
+    (root / "renamed").mkdir()
+    renamed = make_repo(root / "renamed")
+    (renamed / "prod.env").write_text("".join(f"LINE_{i}=value\n" for i in range(20)), encoding="utf-8")
+    git(renamed, "add", ".")
+    git(renamed, "commit", "-q", "-m", "env")
+    git(renamed, "mv", "prod.env", "settings.txt")
+    code, _, stderr = run_main("prepare", "--repo", str(renamed), "--out", str(secret_out))
+    check("prepare refuses a renamed secret file", code == 1 and "prod.env" in stderr, stderr)
 
     # The default output folder includes a hash of the repository path.
     code, stdout, stderr = run_main("prepare", "--repo", str(repo))

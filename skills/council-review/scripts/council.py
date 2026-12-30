@@ -285,6 +285,8 @@ def select_members(
     if unknown:
         raise CouncilError(f"unknown member(s): {', '.join(unknown)}; known: {', '.join(members)}")
     drop = {e.lower() for e in split_list(exclude)}
+    if exclude and not drop:  # an unset shell variable, say
+        raise CouncilError("--exclude-provider needs a provider or member key")
     # A misspelled exclusion must not send the change to the provider it was meant to keep out.
     providers = {m["provider"].lower() for m in members.values()}
     unknown = sorted(drop - providers - {k.lower() for k in members})
@@ -894,7 +896,10 @@ def quota_wait(result: dict, now: datetime) -> bool:
 
 def member_env(member: dict) -> dict[str, str]:
     """The member's extra environment variables on this OS."""
-    return {**member.get("env", {}), **(member.get("windows_env", {}) if os.name == "nt" else {})}
+    if os.name != "nt":
+        return member.get("env", {})
+    # Windows variable names ignore case and os.environ has them in upper case.
+    return {k.upper(): v for k, v in (member.get("env", {}) | member.get("windows_env", {})).items()}
 
 
 def run_member(
@@ -1129,8 +1134,10 @@ def local_diff(repo: Path, against: str, untracked: list[str], binary: bool) -> 
 
 # File names that usually hold credentials; templates such as .env.example do not.
 SECRET_NAME_RE = re.compile(
-    r"(?:.*\.)?env|\.env\..+|.*\.(?:pem|key|p12|pfx|jks|keystore|kdbx)|id_(?:rsa|dsa|ecdsa|ed25519)"
-    r"|\.netrc|_netrc|\.pypirc|\.git-credentials|(?:credentials|secrets?)\.(?:json|ya?ml|toml|ini|txt)",
+    r"\.env(?:\..+)?|\.envrc|.+\.env(?:\.(?:local|dev|development|prod|production|staging|test))*"
+    r"|.*\.(?:pem|key|p8|p12|pfx|jks|keystore|kdbx)|id_(?:rsa|dsa|ecdsa|ed25519)"
+    r"|\.netrc|_netrc|\.pypirc|\.git-credentials|client_secret.*\.json"
+    r"|(?:credentials|secrets?)\.(?:json|ya?ml|toml|ini|txt)",
     re.I,
 )
 TEMPLATE_NAME_RE = re.compile(r".*[._-](?:example|sample|template|dist)", re.I)
@@ -1276,7 +1283,10 @@ def cmd_prepare(args: argparse.Namespace) -> int:
             raise CouncilError(f"nothing to review: no changes against {base_ref}")
         names = git(repo, "diff", "--name-only", "-z", merge_base, "--").decode("utf-8", "replace")
         files = sorted({p for p in names.split("\0") if p} | set(untracked))
-        secret = [] if args.allow_secret_files else secret_files(files)
+        # Without rename detection, so a renamed file's old name (and removed lines) count too.
+        touched = git(repo, "diff", "--name-only", "--no-renames", "-z", merge_base, "--").decode("utf-8", "replace")
+        touched_files = sorted({p for p in touched.split("\0") if p} | set(untracked))
+        secret = [] if args.allow_secret_files else secret_files(touched_files)
         if secret:
             raise CouncilError(
                 f"these files may hold secrets and would be sent to every member's provider: {', '.join(secret)}. "
