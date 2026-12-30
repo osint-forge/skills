@@ -27,6 +27,7 @@ Optional members, run with `--members <key>` or a preset:
 | `qwen` | Qwen4 Max | `opencode` | `opencode-go/qwen4-max` | alibaba |
 | `grok` | Grok 4.7 | `opencode` | `opencode-go/grok-4.7` | xai |
 | `minimax` | MiniMax M4 | `opencode` | `opencode-go/minimax-m4` | minimax |
+| `muse` | Muse Ember 1.1 | `opencode` | `opencode-go/muse-ember-1.1` | meta |
 
 Native reviewers, each CLI's own review command instead of the council prompt. They
 report in their own format with no score, and the agent reads them in full.

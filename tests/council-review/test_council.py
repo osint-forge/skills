@@ -86,7 +86,7 @@ check(
     [members[k]["model"] for k in defaults]
     == ["opus", "gpt-6.3-astra", "gemini-4-neon", "opencode-go/deepseek-v4.1-flash"],
 )
-optional = {"cursor", "copilot", "kimi", "glm", "qwen", "grok", "minimax"}
+optional = {"cursor", "copilot", "kimi", "glm", "qwen", "grok", "minimax", "muse"}
 check("optional members are not defaults", optional <= set(members) and not optional & set(defaults))
 check(
     "every member with an effort table maps every level",

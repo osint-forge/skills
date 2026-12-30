@@ -290,6 +290,21 @@ args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--ag
 # Variants: low, medium, high, xhigh, max.
 effort = { low = "#low", medium = "#medium", high = "#high", xhigh = "#xhigh", max = "#max" }
 
+[members.muse]
+label = "Muse Ember 1.1 (OpenCode)"
+provider = "meta"
+command = "opencode"
+model = "opencode-go/muse-ember-1.1"
+default = false
+prompt = "launcher"
+output = "stdout"
+stdout = "jsonl"
+usage = "opencode"
+env = { OPENCODE_CONFIG_CONTENT = '{"agent":{"plan":{"permission":{"*":"deny","read":"allow","grep":"allow","glob":"allow","list":"allow"}}}}' }
+args = ["run", "--standalone", "--archived", "--model", "{model}{effort}", "--agent", "plan", "--format", "json", "{launcher}"]
+# Variants: minimal, low, medium, high, xhigh, max.
+effort = { low = "#low", medium = "#medium", high = "#high", xhigh = "#xhigh", max = "#max" }
+
 # ------------------------------------------------------------------ native reviewers
 # Each CLI's own review command (Claude Code's /code-review, `codex exec review`,
 # OpenCode's /review) instead of the council prompt. They run their own method, report
@@ -400,7 +415,7 @@ effort = "xhigh"
 
 [presets.wide]
 description = "The most independent opinions: one member per provider."
-members = ["claude", "codex", "antigravity", "opencode", "cursor", "copilot", "kimi", "glm", "qwen", "grok", "minimax"]
+members = ["claude", "codex", "antigravity", "opencode", "cursor", "copilot", "kimi", "glm", "qwen", "grok", "minimax", "muse"]
 effort = "high"
 
 [presets.native]

@@ -1,6 +1,6 @@
 ---
 name: council-review
-description: Run a read-only council review of a pull request or local change through several independent agent CLIs from different model providers (Claude Code, Codex, Antigravity, OpenCode, optionally Cursor, Copilot, Kimi, GLM, Qwen, Grok, MiniMax), then verify and reconcile their findings, disagreements and scores. Use when the user says council, council review, council N, multi-model review, second opinions, or asks several models or other agents to review a PR or diff. Not for an ordinary single-reviewer code review.
+description: Run a read-only council review of a pull request or local change through several independent agent CLIs from different model providers (Claude Code, Codex, Antigravity, OpenCode, optionally Cursor, Copilot, Kimi, GLM, Qwen, Grok, MiniMax, Muse), then verify and reconcile their findings, disagreements and scores. Use when the user says council, council review, council N, multi-model review, second opinions, or asks several models or other agents to review a PR or diff. Not for an ordinary single-reviewer code review.
 license: MIT
 compatibility: Python 3.13+ and git; gh for pull requests (GitHub API); at least one authenticated member CLI (claude, codex, agy, opencode, cursor-agent, copilot). Sends the change to each member's model provider.
 ---
