@@ -75,7 +75,13 @@ def test_text():
     check("pino's numeric levels work", prod.is_error('{"level":50,"msg":"x"}') and not prod.is_error('{"level":30,"msg":"error page"}'))
     check("an error that quotes a quiet level stays", prod.is_error('level=error msg="sent level=info, then failed"')
           and prod.is_error('ERROR request failed: {"level":"info"}') and prod.is_error('{"level":"error","msg":"x","up":{"level":"info"}}'))
-    check("ERR alone is an error", prod.is_error("ERR disk full"))
+    check("ERR alone is an error", prod.is_error("ERR disk full") and prod.is_error("level=err msg=x") and prod.is_error('{"level":"err","msg":"x"}')
+          and not prod.is_error("done err=<nil>"))
+    check("deep JSON does not stop the check", prod.is_error("{\"error\":" + "[" * 100000))
+    started = time.monotonic()
+    prod.group("a", ["error " + "a" * 19000] * 50, [])
+    check("long lines are masked quickly", time.monotonic() - started < 5)
+    check("invisible characters are removed", prod.plain("a\u202eb") == "ab")
     check("the level field counts more than the message", prod.is_error('{"msg":"redis INFO failed","level":"error"}'))
     check("short and bracketed levels work", not prod.is_error("INF probe failed") and prod.is_error("ERR probe failed")
           and not prod.is_error("Jan 1 [notice] failed=2"))
@@ -238,11 +244,17 @@ def test_server(root):
     _, out = call("check")
     check("old restarts are not reported again", "restarted" not in out, out)
 
-    rate = json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))["errors"]
+    def rates():
+        return {k: v["rate"] for k, v in json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))["errors"].items()}
+
+    rate = rates()
     time.sleep(2.2)
     _, out = call("check")
     check("the same lines read twice are not more frequent", "none" in section(out, "Errors that became more"), out)
-    check("and keep their rate", rate.keys() == json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))["errors"].keys())
+    check("and keep their rate", rate == rates())
+    container("shop-web", error("payment failed", 5), restarts=2)
+    call("check")
+    check("a few minutes do not change the rate", rate == rates())
     container("shop-web", error("insufficient permissions, upload failed"), restarts=2)
     check("an application without permissions is not an unreadable log", "upload failed" in section(call("check")[1], "New errors"))
     container("shop-web", '2026-01-01T10:00:00Z - INFO - {"status":503,"msg":"proxy"}\n'
@@ -287,6 +299,7 @@ def test_server(root):
     (fake / "ps").write_text("shop-web shop\n", encoding="utf-8", newline="\n")
     _, out = call("check")
     check("a container that disappeared is reported", "shop-db was there" in section(out, "Broken now"), out)
+    check("and stays reported", "shop-db was there" in section(call("check")[1], "Broken now"))
     check("a full check moves on", checked() > earlier)
     (fake / "ps").write_text("", encoding="utf-8")
     _, out = call("check")
@@ -295,7 +308,7 @@ def test_server(root):
     (fake / "ps").write_text("shop-web shop\nshop-db shop\n", encoding="utf-8", newline="\n")
     container("shop-web", r'2026-01-01T10:00:00Z level=error msg="C:\new INFO x"' + "\n" + noise * 2000, restarts=2)
     _, out = call("check")
-    check("INFO lines do not push errors out", r"C:\new INFO x" in section(out, "New errors") and "only the newest" not in out, out)
+    check("an error among many INFO lines is found, with its backslashes", r"C:\new INFO x" in section(out, "New errors") and "only the newest" not in out, out)
     text = path.read_text(encoding="utf-8")
     path.write_text(text.replace('compose = ["shop"]', 'containers = ["shop-web"]'), encoding="utf-8")
     _, out = call("check")
