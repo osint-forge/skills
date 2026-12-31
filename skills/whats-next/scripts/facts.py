@@ -228,7 +228,9 @@ def pull_requests(repo: str) -> list[str]:
 
 # How merged PRs announce work that is still to be done.
 FOLLOW_UP = re.compile(
-    r"follow[- ]?up|not (?:yet )?(?:covered|done|included|fixed|handled)|still (?:needs?|missing|to do)|"
+    # "Follow-up to #12" and "answers follow-up questions" describe finished work.
+    r"\bfollow[- ]?up\b(?! (?:to|rounds?|questions?|messages?)\b)|\b(?:as|in|left for) follow[- ]?ups\b|follow[- ]?ups:|"
+    r"not (?:yet )?(?:covered|done|included|fixed|handled)|still (?:needs?|missing|to do)|"
     r"needs? (?:the same|to be|a manual)|(?:after|once|until|when) [^.]{0,40}(?:deploy|releas|merged|publish)|"
     r"by hand|manually|separate PR|(?:for|do|done|add|fix) (?:it |this |that )?later\b|\bTODO\b", re.I)
 

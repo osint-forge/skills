@@ -43,6 +43,7 @@ CONTEXT_FILE = "context.md"
 BRIEF_FILE = "brief.md"
 LEDGER_FILE = "ledger.md"
 FINDINGS_FILE = "findings.md"
+LOCK_FILE = ".lock"
 TODO_MARK = "TODO(agent):"
 PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final", "usage", "settings", "base")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
@@ -54,6 +55,7 @@ EXIT_OK, EXIT_NO_REVIEWS, EXIT_WORKTREE_CHANGED = 0, 2, 3
 
 _print_lock = threading.Lock()
 _running: set[subprocess.Popen] = set()
+_session_lock = None  # the open lock file of the output folder this command works in
 
 
 class CouncilError(Exception):
@@ -1060,6 +1062,44 @@ def has_text(value, *fields: str) -> bool:
     return isinstance(value, dict) and all(isinstance(value.get(field), str) for field in fields)
 
 
+def lock_session(out: Path) -> None:
+    """Keep other council commands out of this output folder: they would replace each other's files.
+
+    The system drops the lock when the process ends, however it ends, so none is ever left behind.
+    """
+    global _session_lock
+    file = (out / LOCK_FILE).open("a+b")
+    busy = False
+    if os.name == "nt":
+        import msvcrt
+
+        file.seek(0)
+        try:
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            busy = True
+    else:
+        import fcntl
+
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            busy = True
+        except OSError:
+            pass  # some network drives have no locks: work without one
+    if busy:
+        file.close()
+        raise CouncilError(f"another council command is working in {out}; wait for it to finish, or use another --out")
+    _session_lock = file
+
+
+def unlock_session() -> None:
+    global _session_lock
+    if _session_lock:
+        _session_lock.close()
+        _session_lock = None
+
+
 def load_session(out: Path) -> dict:
     path = out / SESSION_FILE
     if not path.is_file():
@@ -1224,9 +1264,10 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     out = (args.out or default_out).resolve()
     check_out_folder(out, repo)
     previous = out / SESSION_FILE
-    if out.is_dir() and any(out.iterdir()) and not previous.is_file():
+    if out.is_dir() and any(p.name != LOCK_FILE for p in out.iterdir()) and not previous.is_file():
         raise CouncilError(f"--out {out} is a non-empty folder without a council session; use a new folder")
     out.mkdir(parents=True, exist_ok=True)
+    lock_session(out)
     checkout = out / WORKTREE_DIRNAME
 
     def reset_previous() -> None:
@@ -1811,7 +1852,9 @@ def drop_approved(
 
 def cmd_run(args: argparse.Namespace) -> int:
     out = args.out.resolve()
-    session = load_session(out)
+    load_session(out)
+    lock_session(out)
+    session = load_session(out)  # again: another command may have replaced it before the lock
     checkout, inputs, repo = Path(session["checkout"]), Path(session["inputs"]), Path(session["repo"])
     if args.retry_failed:
         if plan_retry(args, out, session) is None:
@@ -2031,11 +2074,13 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_cleanup(args: argparse.Namespace) -> int:
     out = args.out.resolve()
     session = load_session(out)
+    lock_session(out)
     if session.get("worktree"):
         removed = remove_worktree(out)
         say(f"removed worktree {out / WORKTREE_DIRNAME}" if removed else "no worktree to remove")
     if args.all:
         check_out_folder(out, Path(session["repo"]))
+        unlock_session()  # Windows does not delete an open file
         remove_tree(out)
         say(f"removed {out}")
     return EXIT_OK
@@ -2145,6 +2190,8 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:  # a file the script needs is missing or locked: report it, no traceback
         print(f"error: {error}", file=sys.stderr)
         return 1
+    finally:
+        unlock_session()
 
 
 if __name__ == "__main__":
