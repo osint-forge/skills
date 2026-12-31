@@ -88,9 +88,11 @@ def test_text():
     check("a 5xx answer is one at any level", prod.is_error('INFO: 1.2.3.4 - "GET / HTTP/1.1" 502 Bad') and
           prod.is_error('{"level":"info","status":503}'))
     check("'0 errors' and error=null are not", not prod.is_error("done, 0 errors") and not prod.is_error('{"id":1,"error":null}'))
+    check("a counter of zero is not", not prod.is_error("startup loadFailedCount=0.0 ms=3") and prod.is_error("startup loadFailedCount=0.5"))
     check("a real error next to '0 failed' stays", prod.is_error("0 failed, then a fatal crash"))
     same = [prod.fingerprint("a", f"Order {n} failed after {n}ms id 5f3a{n}bcd99") for n in (17, 42)]
     check("numbers and ids do not make an error new", same[0] == same[1])
+    check("another HTTP error code does", prod.fingerprint("a", "Feed x HTTPError HTTP 403") != prod.fingerprint("a", "Feed x HTTPError HTTP 503"))
     check("another service is another error", prod.fingerprint("b", "x") != prod.fingerprint("a", "x"))
     check("a JSON line is reduced to its message",
           prod.message('{"level":50,"time":1,"msg":"no reply","err":{"message":"ETIMEDOUT","stack":"s"}}') == "no reply: ETIMEDOUT")
@@ -102,6 +104,24 @@ def test_text():
     check("stack trace lines are left out", prod.group("a", ["    at fail (error.js:1)", '  File "error.py", line 1'], [])[0] == {})
     check("half a character does not stop the check", len(prod.group("a", ['{"level":50,"msg":"x \\ud800"}'], [])[0]) == 1)
     check("durations are read", prod.duration("3d") == 3 * 86400 and prod.duration("30m") == 1800)
+
+
+def test_alike():
+    def item(text, count=1, **more):
+        return {"host": "h", "service": "s", "warning": False, "count": count, "last": f"{count}", "first": count, "key": text, "text": text} | more
+
+    feeds = [item(f"app - ERROR - Feed shop{n}-{kind} scan health=failed cause={why} recovered=False", n + 1)
+             for n, (kind, why) in enumerate([("tv", "Timeout"), ("pc", "Timeout"), ("tv", "BadPage")] * 3)]
+    groups = prod.alike(feeds)
+    check("one failing shop is one line", len(groups) == 1 and groups[0]["count"] == 45 and groups[0]["last"] == "9", groups)
+    check("with the words that differ", "{cause=Timeout, cause=BadPage}" in groups[0]["text"], groups[0]["text"])
+    codes = prod.alike([item(f"Feed shop{n} could not be read: HTTPError HTTP {code}") for n, code in enumerate((403, 503))])
+    check("both HTTP error codes are shown", "{403, 503}" in codes[0]["text"], codes)
+    check("and every error in it", len(groups[0]["keys"]) == 9 and groups[0]["first"] == 1)
+    check("a long list is cut", "3 more}" in groups[0]["text"], groups[0]["text"])
+    check("short or different messages stay apart", len(prod.alike([item("disk failed"), item("login failed"), item("payment of order was refused by the bank"),
+                                                                     item("payment of nobody could ever reach our bank")])) == 4)
+    check("so do other services and levels", len(prod.alike([feeds[0], feeds[1] | {"service": "t"}, feeds[2] | {"warning": True}])) == 3)
 
 
 def test_note():
@@ -353,6 +373,7 @@ def main():
         (root / "notes").mkdir()
         try:
             test_text()
+            test_alike()
             test_note()
             test_states()
             test_url()

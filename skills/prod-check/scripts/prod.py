@@ -39,6 +39,7 @@ HOUR, DAY = 3600, 86400
 FIRST, LONGEST, SHORTEST = DAY, 7 * DAY, HOUR  # seconds of logs: first check, most, least
 MAX_LINES = 20000  # suspicious log lines read per service
 MAX_WIDTH = 20000  # bytes of one
+LISTED = 6  # different words shown when similar errors share a line
 SHOWN, SHOWN_NEW = 12, 50  # kinds of errors listed: known ones, and new or worse ones
 DISK_FULL = 85  # percent
 SSH_TIMEOUT = 150  # seconds for everything on one server
@@ -276,7 +277,7 @@ LEVEL = re.compile(
     r"""|\[(trace|debug|info|notice|warn|warning|error|crit)\]""")
 QUIET = ("trace", "debug", "info", "notice", "log", "dbg", "inf", "10", "20", "30")
 WARNING = ("warn", "warning", "wrn", "40")
-NOT_ERRORS = re.compile(r"""\b(?:0|no|without) (?:\w+ )?(?:errors?|failures?|failed|exceptions?)\b|\b(?:err|errors?|fail(?:ed|ures?)|exceptions?)["']?\s*[=:]\s*(?:0\b|null|none|<?nil\b>?|false|\[\]|""|'')""", re.I)
+NOT_ERRORS = re.compile(r"""\b(?:0|no|without) (?:\w+ )?(?:errors?|failures?|failed|exceptions?)\b|\b(?:err|\w*(?:error|fail|exception)\w*)["']?\s*[=:]\s*(?:0(?:\.0+)?(?![\w.])|null|none|<?nil\b>?|false|\[\]|""|'')""", re.I)
 SECRETS = [
     (re.compile(r"(://[^\s/:@]*):[^\s/@]+@"), r"\1:***@"),
     (re.compile(r"\b(bearer|basic)\s+[\w.~+/=-]{8,}", re.I), r"\1 ***"),
@@ -332,10 +333,17 @@ def is_error(line: str) -> bool:
     return bool(re.search(SUSPICIOUS, NOT_ERRORS.sub("", line), re.I))
 
 
+def without_numbers(text: str) -> str:
+    """Numbers change from line to line, except an HTTP error code: 403 and 503 are different problems."""
+    text = re.sub(r"\b((?:http|status|code|error)\W{1,3})([45]\d\d)\b",
+                  lambda m: m[1] + m[2].translate(str.maketrans("0123456789", "abcdefghij")), text, flags=re.I)
+    return re.sub(r"[0-9]+", "#", text)
+
+
 def fingerprint(service: str, text: str) -> str:
     """The same for repeats that differ only in numbers and ids. Only this hash is stored, never the text."""
     text = re.sub(r"\b(?=[a-f-]*\d)[0-9a-f-]{8,}\b", "#", text.lower())
-    return hashlib.sha256(f"{service}\n{re.sub(r'[0-9]+', '#', text)[:200]}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{service}\n{without_numbers(text)[:200]}".encode()).hexdigest()[:16]
 
 
 def group(service: str, lines: list[str], ignored: list[str], checked: float = 0) -> tuple[dict[str, dict], int, int]:
@@ -360,6 +368,37 @@ def group(service: str, lines: list[str], ignored: list[str], checked: float = 0
             item["fresh"] += ago is None or time.time() - ago > checked
             item |= {"count": item["count"] + 1, "text": text[:300], "last": stamp[0].strip()[:19] if stamp else "?"}
     return found, skipped, quiet
+
+
+def alike(items: list[dict]) -> list[dict]:
+    """Puts errors of one service that differ in a few words on one line, with those words listed: one failing shop with
+    twelve feeds is one problem. Each item still counts as its own error in what is remembered."""
+    groups: list[dict] = []
+    for item in items:
+        words = item["text"].split(" ")
+        shape = without_numbers(item["text"]).split(" ")
+        for group in groups:
+            if (group["host"], group["service"], group["warning"], len(group["shape"])) != (
+                    item["host"], item["service"], item["warning"], len(shape)):
+                continue
+            differ = {n for n, word in enumerate(shape) if word != group["shape"][n]} | group["varies"].keys()
+            if len(differ) <= min(3, len(shape) // 4):
+                for n in differ:
+                    seen = group["varies"].setdefault(n, {group["words"][n]: group["count"]})
+                    seen[words[n]] = seen.get(words[n], 0) + item["count"]
+                group["count"] += item["count"]
+                group["last"] = max(group["last"], item["last"])
+                group["first"] = min(group["first"], item["first"])
+                group["keys"].append(item["key"])
+                break
+        else:
+            groups.append(item | {"words": words, "shape": shape, "varies": {}, "keys": [item["key"]]})
+    for group in groups:
+        for n, seen in group["varies"].items():
+            top = sorted(seen, key=lambda word: -seen[word])
+            group["words"][n] = "{" + ", ".join(top[:LISTED]) + (f", {len(top) - LISTED} more" if len(top) > LISTED else "") + "}"
+        group["text"] = " ".join(group["words"])
+    return groups
 
 
 # -------------------------------------------------------------------------- check
@@ -583,6 +622,10 @@ def live_versions(live: dict[str, list[str]]) -> tuple[list[str], list[str]]:
     return lines, missed
 
 
+def error_line(item: dict) -> str:
+    return f"{item['host']}: {item['service']}: {item['count']}x, last {item['last']}: {item['text']}"
+
+
 def check(name: str, note_path: Path, since: int | None) -> None:
     note, state_path = read_note(note_path), note_path.with_suffix(".state.json")
     state, missed = {"servers": {}, "errors": {}}, []
@@ -597,7 +640,7 @@ def check(name: str, note_path: Path, since: int | None) -> None:
         results = [job.result() for job in jobs]
 
     state["errors"] = {k: v for k, v in state["errors"].items() if now - v["last"] < FORGET}
-    broken, new, worse, still, live, postponed = [], [], [], [], {}, set()
+    broken, fresh, worse, repeated, live, postponed = [], [], [], [], {}, set()
     for result in results:
         broken += result["broken"]
         missed += result["missed"]
@@ -612,22 +655,27 @@ def check(name: str, note_path: Path, since: int | None) -> None:
                 measured = min(hours, result["gap"] / HOUR)
                 rate = item["fresh"] / max(1, measured)
             known = state["errors"].get(key)
-            line = f"{result['host']}: {item['service']}: {item['count']}x, last {item['last']}: {item['text']}"
+            item |= {"host": result["host"], "key": key, "first": known["first"] if known else now}
             if not known:
-                new.append(line)
-                if len(new) > SHOWN_NEW:  # not shown, so it stays new, and the next check reads this time again
-                    postponed.add(result["host"])
-                    continue
+                fresh.append(item)
             elif item["fresh"] >= 10 and rate >= 3 * known["rate"]:
-                worse.append(f"{line} (was {known['rate']:.1f} an hour, now {rate:.1f}; first seen {clock(known['first'])})")
+                worse.append(f"{error_line(item)} (was {known['rate']:.1f} an hour, now {rate:.1f}; first seen {clock(known['first'])})")
                 if len(worse) > SHOWN_NEW:
                     postponed.add(result["host"])
                     continue
             else:
                 if measured < 1 or not item["fresh"]:
                     rate = known["rate"]  # too little to measure a new one
-                still.append(f"{line} (first seen {clock(known['first'])})")
-            state["errors"][key] = {"first": known["first"] if known else now, "last": now, "rate": rate}
+                repeated.append(item)
+            state["errors"][key] = {"first": item["first"], "last": now, "rate": rate}
+    new = alike(fresh)
+    for group in new[SHOWN_NEW:]:  # not shown, so they stay new, and the next check reads this time again
+        postponed.add(group["host"])
+        for key in group["keys"]:
+            del state["errors"][key]
+    new = [error_line(group) for group in new]
+    still = [f"{error_line(group)} (first seen {clock(group['first'])})" for group in alike(repeated)]
+    for result in results:
         if result["state"]:
             if result["host"] in postponed:
                 earlier = state["servers"].get(result["host"], {}).get("checked") or now

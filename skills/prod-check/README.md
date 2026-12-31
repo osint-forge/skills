@@ -9,6 +9,7 @@ Ask in your own words: "check production", "anything in the logs?", "is the fix 
 
 - Docker containers and systemd services: down, unhealthy, restarting, or gone.
 - Errors in their logs, grouped, and separated into new, more frequent and already reported.
+  Errors that differ in a few words share a line.
 - Disk space, from 85% full.
 - Addresses that should answer.
 - How many commits the live version is behind the default branch, when the image carries the
