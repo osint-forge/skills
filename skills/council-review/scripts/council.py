@@ -1069,7 +1069,9 @@ def lock_session(out: Path) -> None:
     deleted. The system drops the lock when the process ends, however it ends.
     """
     global _session_lock
-    name = hashlib.sha256(os.path.normcase(out).encode("utf-8")).hexdigest()[:16]
+    # Per user, because the temp folder can be shared; without case, because macOS ignores it in paths.
+    user = os.getuid() if hasattr(os, "getuid") else ""
+    name = hashlib.sha256(f"{user}:{out}".casefold().encode("utf-8", "surrogateescape")).hexdigest()[:16]
     file = (Path(tempfile.gettempdir()) / f"council-review-{name}.lock").open("a+b")
     try:
         if os.name == "nt":
@@ -1082,7 +1084,7 @@ def lock_session(out: Path) -> None:
 
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as error:
-        if error.errno not in (errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):  # a drive without locks
+        if error.errno not in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):  # a drive without locks
             file.close()
             if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
                 raise
