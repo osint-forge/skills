@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -54,6 +55,7 @@ EXIT_OK, EXIT_NO_REVIEWS, EXIT_WORKTREE_CHANGED = 0, 2, 3
 
 _print_lock = threading.Lock()
 _running: set[subprocess.Popen] = set()
+_session_lock = None  # the open lock file of the output folder this command works in
 
 
 class CouncilError(Exception):
@@ -1060,6 +1062,43 @@ def has_text(value, *fields: str) -> bool:
     return isinstance(value, dict) and all(isinstance(value.get(field), str) for field in fields)
 
 
+def lock_session(out: Path) -> None:
+    """Keep other council commands out of this output folder: they would replace each other's files.
+
+    The lock file is empty and lives in the temp folder, so it can be held while the output folder is
+    deleted. The system drops the lock when the process ends, however it ends.
+    """
+    global _session_lock
+    # Per user, because the temp folder can be shared; without case, because macOS ignores it in paths.
+    user = os.getuid() if hasattr(os, "getuid") else ""
+    name = hashlib.sha256(f"{user}:{out}".casefold().encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    file = (Path(tempfile.gettempdir()) / f"council-review-{name}.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            file.seek(0)
+            msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as error:
+        if error.errno not in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):  # a drive without locks
+            file.close()
+            if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise CouncilError(f"another council command is working in {out}; wait for it to finish, or use another --out") from error
+    _session_lock = file
+
+
+def unlock_session() -> None:
+    global _session_lock
+    if _session_lock:
+        _session_lock.close()
+        _session_lock = None
+
+
 def load_session(out: Path) -> dict:
     path = out / SESSION_FILE
     if not path.is_file():
@@ -1223,6 +1262,7 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     default_out = Path(tempfile.gettempdir()) / "council-review" / f"{repo.name}-{repo_id}-{safe_label(label)}"
     out = (args.out or default_out).resolve()
     check_out_folder(out, repo)
+    lock_session(out)
     previous = out / SESSION_FILE
     if out.is_dir() and any(out.iterdir()) and not previous.is_file():
         raise CouncilError(f"--out {out} is a non-empty folder without a council session; use a new folder")
@@ -1811,6 +1851,7 @@ def drop_approved(
 
 def cmd_run(args: argparse.Namespace) -> int:
     out = args.out.resolve()
+    lock_session(out)
     session = load_session(out)
     checkout, inputs, repo = Path(session["checkout"]), Path(session["inputs"]), Path(session["repo"])
     if args.retry_failed:
@@ -2030,6 +2071,7 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_cleanup(args: argparse.Namespace) -> int:
     out = args.out.resolve()
+    lock_session(out)
     session = load_session(out)
     if session.get("worktree"):
         removed = remove_worktree(out)
@@ -2145,6 +2187,8 @@ def main(argv: list[str] | None = None) -> int:
     except OSError as error:  # a file the script needs is missing or locked: report it, no traceback
         print(f"error: {error}", file=sys.stderr)
         return 1
+    finally:
+        unlock_session()
 
 
 if __name__ == "__main__":

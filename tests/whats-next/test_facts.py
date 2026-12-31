@@ -78,7 +78,8 @@ ANSWERS = {
 
 MERGED = [
     {"number": 3, "mergedAt": AGO, "author": {"login": "me", "is_bot": False},
-     "body": "Adds a health check. The compose file on the server needs the same check, after the image is deployed.\r\n- Faster start, instead of a minute later"},
+     "body": "Adds a health check. The compose file on the server needs the same check, after the image is deployed.\r\n"
+             "Follow-up to #2. Answers follow-up questions, and suggested follow-ups are shorter.\r\n- Faster start, instead of a minute later"},
     {"number": 2, "mergedAt": AGO, "author": {"login": "deps", "is_bot": True}, "body": "Will follow up later"},
     {"number": 1, "mergedAt": AGO, "author": {"login": "me", "is_bot": False}, "body": None},
 ]
@@ -193,7 +194,12 @@ def test_project(root):
     check("pending checks are not a pass", "#6 Bump (by a deleted account, updated 3d ago, 1 checks pending)" in out, out)
     check("only what a merged PR left to do is quoted, and never from a bot",
           "from merged PRs: 1\n- #3 (merged 3d ago): The compose file on the server needs the same check" in out
-          and "Faster" not in out and "#2 (merged" not in out, out)
+          and "ollow-up" not in out and "Faster" not in out and "#2 (merged" not in out, out)
+    for text, expected in (("The rest goes in a follow-up.", True), ("Left as follow-ups: caching", True),
+                           ("Will follow up later", True), ("A follow-up PR adds it", True), ("Follow-ups are needed for caching", True), ("Will follow up to fix retries.", True),
+                           ("Follow-up to #9.", False), ("Follow-up to o/r#9: faster", False),
+                           ("Members that approved skip follow-up rounds", False)):
+        check(f"left to do or not: {text}", bool(facts.FOLLOW_UP.search(text)) == expected)
     check("CI: the newest finished run of each active workflow counts, without PR and skipped runs",
           "Tests: failure 3d ago" in out and "Tests: timed_out" in out and "Lint:" not in out and "Deleted" not in out, out)
     check("CI: a workflow older than the newest runs is looked up", "Weekly: failure" in out, out)

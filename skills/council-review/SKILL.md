@@ -89,6 +89,8 @@ blocker), so scores from different members are comparable.
   `uv run <skill>/scripts/council.py run --out "<out>" ... > "<out>/run.log" 2>&1`, and
   wait until `<out>/round-N/results.json` exists (it is written last) or the process
   exits. Quote `<out>` in shell commands; on Windows it contains backslashes.
+- **One command at a time per `<out>`.** `prepare`, `run` and `cleanup` refuse to start while
+  another works in the same folder. Wait for it; for a separate review use another `--out`.
 - **Verify as members finish.** Each `done <member> ...` line means its answer is in
   `<out>/round-N/<key>.md`; read and verify it while the others run.
 - **Don't change what is being reviewed.** Members read the throwaway worktree, so you

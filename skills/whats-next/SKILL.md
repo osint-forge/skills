@@ -53,7 +53,14 @@ facts behind the decision changed; then say what changed.
 Open the evidence for what you are about to recommend: read the code, the log, the issue
 and its comments. Confirm that it is true today, not already fixed, and not deliberate, and
 that nobody has an open PR for it, unless finishing that PR is the suggestion. Drop what
-you cannot confirm. When the answer is somewhere you cannot look, such as a server, the
+you cannot confirm.
+
+Before recommending work on an existing feature or tool, also look for a sign that someone
+uses it: is it installed or deployed, does it appear in logs, analytics, recent issues or the
+user's own sessions? If you find that nobody does, fixing it is rarely the best next step:
+recommend something else, or ask whether it is still wanted. If you cannot tell, say so.
+
+When the answer is somewhere you cannot look, such as a server, the
 suggestion is to check it there, and you say so. A wrong suggestion costs the user more
 than a missing one.
 

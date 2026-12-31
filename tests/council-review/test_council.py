@@ -1290,6 +1290,39 @@ with tempfile.TemporaryDirectory() as tmp:
         council.gh = real_gh
     os.chdir(REPO)
 
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
+    root = Path(tmp).resolve()
+    repo, out = make_repo(root), root / "out"
+    (repo / "app.py").write_text("changed\n", encoding="utf-8")
+    argv = ("prepare", "--repo", str(repo), "--base", "HEAD", "--out", str(out))
+    code, _, err = run_main(*argv)
+    check("prepare works before the lock test", code == 0, err)
+    # Another process holds the lock, as a running round does, and is then killed.
+    holder = subprocess.Popen(
+        [sys.executable, "-B", "-c",
+         "import importlib.util, pathlib, sys\n"
+         "spec = importlib.util.spec_from_file_location('council', sys.argv[1])\n"
+         "council = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(council)\n"
+         "council.lock_session(pathlib.Path(sys.argv[2]))\nprint('held', flush=True)\nsys.stdin.read()\n",
+         council.__file__, str(out)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        check("another process can hold the lock", holder.stdout.readline().strip() == "held")
+        for command in (argv, ("run", "--out", str(out), "--dry-run"), ("cleanup", "--out", str(out), "--all")):
+            code, _, err = run_main(*command)
+            check(f"{command[0]} refuses a folder another command works in",
+                  code == 1 and "another council command" in err and (out / "checkout").is_dir(), (code, err))
+    finally:
+        holder.kill()
+        holder.communicate()
+    code, _, err = run_main("cleanup", "--out", str(out), "--all")
+    check("a killed command leaves no lock behind", code == 0 and not out.exists(), (code, err))
+    git(repo, "checkout", "-q", "--", ".")
+    check("nothing to review fails", run_main(*argv)[0] == 1)
+    (repo / "app.py").write_text("changed\n", encoding="utf-8")
+    code, _, err = run_main(*argv)
+    check("a failed prepare does not block the next one", code == 0, err)
+    run_main("cleanup", "--out", str(out), "--all")
+
 if os.name == "nt":  # Windows would otherwise run a program from the reviewed repository
     with tempfile.TemporaryDirectory() as tmp:
         (Path(tmp) / "codex.cmd").write_text("@echo planted", encoding="utf-8")
