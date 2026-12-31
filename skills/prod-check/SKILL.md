@@ -63,7 +63,8 @@ For everything broken, new or worse:
 - An error known from earlier checks matters when it was never explained to the user.
 
 "Not checked" is not "fine". A server that does not answer may be down, or only out of reach
-from this computer: try its public address before you say which.
+from this computer: try its public address, and ask the user how to reach it before you say
+which.
 
 ## 4. Answer
 

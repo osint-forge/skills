@@ -6,6 +6,7 @@
 """Offline tests for the prod-check script: real sh and git, with a fake docker and systemd."""
 
 import contextlib
+import http.client
 import importlib.util
 import io
 import json
@@ -71,6 +72,7 @@ def test_text():
     check("an INFO line is not", not prod.is_error("2026-01-01 - app - INFO - 3 failed"))
     check("a JSON info line is not", not prod.is_error('{"level":"info","msg":"failed over"}'))
     check("pino's numeric levels work", prod.is_error('{"level":50,"msg":"x"}') and not prod.is_error('{"level":30,"msg":"error page"}'))
+    check("the level field counts more than the message", prod.is_error('{"msg":"redis INFO failed","level":"error"}'))
     check("short and bracketed levels work", not prod.is_error("INF probe failed") and prod.is_error("ERR probe failed")
           and not prod.is_error("Jan 1 [notice] failed=2"))
     check("a 5xx answer is one at any level", prod.is_error('INFO: 1.2.3.4 - "GET / HTTP/1.1" 502 Bad') and
@@ -88,6 +90,7 @@ def test_text():
     text = next(iter(found.values()))["text"]
     check("secrets and addresses are masked", not any(s in text for s in ("hunter2", ":pw@", "abcdefghijk", "ana@", "9f8e7d")), text)
     check("stack trace lines are left out", prod.group("a", ["    at fail (error.js:1)", '  File "error.py", line 1'], [])[0] == {})
+    check("half a character does not stop the check", len(prod.group("a", ['{"level":50,"msg":"x \\ud800"}'], [])[0]) == 1)
     check("durations are read", prod.duration("3d") == 3 * 86400 and prod.duration("30m") == 1800)
 
 
@@ -113,6 +116,7 @@ def test_states():
     box = {"status": "running", "health": "", "exit": 0, "policy": "always", "oom": False}
     check("a running container is fine", prod.container_problem(box) is None)
     check("an unhealthy one is not", "unhealthy" in prod.container_problem(box | {"health": "unhealthy"}))
+    check("a container that never started is not", prod.container_problem(box | {"status": "created"}) == "was never started")
     check("a finished job is fine", prod.container_problem(box | {"status": "exited", "policy": "no"}) is None)
     check("a stopped service is not", "exited" in prod.container_problem(box | {"status": "exited"}))
     check("running out of memory is named", "out of memory" in prod.container_problem(box | {"status": "exited", "exit": 137, "oom": True}))
@@ -132,11 +136,12 @@ def test_url():
         finally:
             prod.urllib.request.urlopen = saved
 
-    def http(code):
+    def status(code):
         return urllib.error.HTTPError("u", code, "m", None, None)
 
-    check("502 is broken", answer(http(502))[0] == "broken")
-    check("403 is not checked", answer(http(403))[0] == "missed")
+    check("502 is broken", answer(status(502))[0] == "broken")
+    check("403 is not checked", answer(status(403))[0] == "missed")
+    check("a broken answer does not stop the check", answer(http.client.BadStatusLine("x"))[0] == "broken")
     kind, line = answer(OSError("no route"))
     check("no answer is broken, without the secrets of the address", kind == "broken" and "pw" not in line and "key=" not in line, line)
 
@@ -153,7 +158,8 @@ FAKE_SYSTEMCTL = """#!/bin/sh
 printf 'LoadState=loaded\\nActiveState=active\\nSubState=running\\nResult=success\\nType=simple\\nNRestarts=0\\n'
 """
 FAKE_JOURNALCTL = """#!/bin/sh
-[ -f "$FAKE/hint" ] && echo "Hint: You are currently not seeing messages from other users." >&2
+case " $* " in *" -q "*) quiet=1 ;; esac
+[ -f "$FAKE/hint" ] && [ -z "$quiet" ] && echo "Hint: You are currently not seeing messages from other users." >&2
 echo "2026-01-01T10:00:00+0000 host job[1]: ERROR import broke"
 """
 
@@ -178,7 +184,8 @@ def test_server(root):
 
     def container(name, log, **changes):
         facts = {"status": "running", "health": "", "restarts": 0, "started": "2025-01-01T00:00:00.123456789Z",
-                 "created": "2025-01-01T00:00:00.123456789Z", "exit": 0, "oom": False, "policy": "always", "revision": live}
+                 "created": "2025-01-01T00:00:00.123456789Z", "exit": 0, "oom": False, "policy": "always", "revision": live,
+                 "project": "shop"}
         (fake / f"{name}.json").write_text(json.dumps(facts | changes), encoding="utf-8", newline="\n")
         if log is not None:
             (fake / f"{name}.log").write_text(log, encoding="utf-8", newline="\n")
@@ -194,6 +201,9 @@ def test_server(root):
     container("shop-web", error("payment failed", 2) + "2026-01-01T10:00:00Z INFO 3 failed\n2026-01-01T10:00:00Z fine\n")
     container("shop-db", "", revision=None)
     container("other-app", error("not ours"))
+
+    def checked():
+        return json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))["servers"]["local"]["checked"]
 
     code, out = call("check")
     check("the check runs", code == 0, out)
@@ -219,11 +229,21 @@ def test_server(root):
     new = section(call("check")[1], "New errors")
     check("errors come before warnings", 0 < new.find("one real problem") < new.find("retry failed"), new)
     container("shop-web", error("payment failed", 40), restarts=2)
+    _, out = call("check")
     check("old restarts are not reported again", "restarted" not in out, out)
 
+    container("shop-web", '2026-01-01T10:00:00Z - INFO - {"status":503,"msg":"proxy"}\n'
+              + '2026-01-01T10:00:00Z {"msg":"' + "x" * 5000 + '","error":"late"}\n2026-01-01T10:00:00Z ERROR no line end', restarts=2)
+    new = section(call("check")[1], "New errors")
+    check("a 5xx answer in an INFO line is found", "503" in new, new)
+    check("an error at the end of a long line is found", "xxxx" in new, new)
+    check("a last line without a line end is found", "no line end" in new, new)
     many = "".join(f"2026-01-01T10:00:00Z ERROR {a}{b} exploded\n" for a in "abcdefgh" for b in "qrstuvwx")
     container("shop-web", many, restarts=2)
-    first, second = call("check")[1], call("check")[1]
+    before = checked()
+    first = call("check")[1]
+    check("and the time they come from is read again", checked() == before)
+    second = call("check")[1]
     check("errors that did not fit are still new next time", "and 14 more kinds" in first and "New errors in the logs: 14" in second, second)
     container("shop-web", error("payment failed", 40), restarts=2)
 
@@ -231,9 +251,6 @@ def test_server(root):
     _, out = call("check")
     check("an ignored error is left out", code == 0 and "payment" not in out and "40 log line(s) the user ignores" in out, out)
     check("a short text to ignore is refused", call("ignore", "error", "--why", "x")[0] == 2)
-
-    def checked():
-        return json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))["servers"]["local"]["checked"]
 
     state = json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))
     state["servers"]["local"]["checked"] = earlier = time.time() - 2 * 86400
@@ -245,6 +262,11 @@ def test_server(root):
     check("unreadable logs are reported", "logs of shop-db: Error response from daemon: configured" in section(out, "Not checked"), out)
     check("and read again next time", checked() == earlier)
     container("shop-db", "")
+    state["servers"]["local"]["checked"] = time.time() - 30 * 86400
+    path.with_suffix(".state.json").write_text(json.dumps(state), encoding="utf-8")
+    check("a long pause between checks is reported", "the last check was 30d ago" in section(call("check")[1], "Not checked"))
+    state["servers"]["local"]["checked"] = earlier
+    path.with_suffix(".state.json").write_text(json.dumps(state), encoding="utf-8")
     (fake / "hint").touch()
     _, out = call("check")
     check("a journal the user may not read is reported", "logs of job.service: this user may not" in section(out, "Not checked"), out)
@@ -257,6 +279,18 @@ def test_server(root):
     (fake / "ps").write_text("", encoding="utf-8")
     _, out = call("check")
     check("a project without containers is broken", "no container of the Compose project shop" in section(out, "Broken now"), out)
+    noise = '2026-01-01T10:00:00Z {"level":30,"msg":"failed"}\n2026-01-01T10:00:00Z level=info msg="failed"\n2026-01-01T10:00:00Z x - INFO - failed\n'
+    (fake / "ps").write_text("shop-web shop\nshop-db shop\n", encoding="utf-8", newline="\n")
+    container("shop-web", r'2026-01-01T10:00:00Z level=error msg="C:\new INFO x"' + "\n" + noise * (prod.MAX_LINES // 2), restarts=2)
+    _, out = call("check")
+    check("INFO lines do not push errors out", r"C:\new INFO x" in section(out, "New errors") and "only the newest" not in out, out)
+    text = path.read_text(encoding="utf-8")
+    path.write_text(text.replace('compose = ["shop"]', 'containers = ["shop-web"]'), encoding="utf-8")
+    _, out = call("check")
+    check("a service taken out of the note is not missing", "none" in section(out, "Broken now"), out)
+    path.write_text(text, encoding="utf-8")
+    code, out = call("look", "local")
+    check("look lists the containers and disks", code == 0 and "shop-web" in out and "%" in section(out, "Disks"), out)
     (fake / "nodocker").touch()
     _, out = call("check")
     check("docker that cannot be used is not a broken service",
@@ -267,11 +301,11 @@ def test_server(root):
     code, out = call("check")
     check("a damaged memory is reported and replaced", code == 0 and "is damaged" in out and checked(), out)
 
-    saved, prod.on_server = prod.on_server, lambda host, text: "cut off"
+    saved, prod.on_server = prod.on_server, lambda *args: "cut off"
     _, out = call("check")
     check("an incomplete answer is reported", "stopped early" in section(out, "Not checked"), out)
 
-    def unreachable(host, text):
+    def unreachable(*args):
         raise prod.Unavailable("Connection timed out")
     prod.on_server = unreachable
     _, out = call("check")
