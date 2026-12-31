@@ -56,10 +56,10 @@ def reviews(state, *authors):
                                          "nodes": [{"state": state, "author": a} for a in authors]}}
 
 
-def check_run(name, status, conclusion, required=True, app=1, when="2026-01-01T00:00:00Z", workflow="CI"):
+def check_run(name, status, conclusion, required=True, app=1, when="2026-01-01T00:00:00Z", workflow="CI", number=None):
     return {"name": name, "status": status, "conclusion": conclusion, "isRequired": required, "startedAt": when,
             "completedAt": None, "link": "https://x.invalid/2", "checkSuite": {
-                "app": {"databaseId": app}, "workflowRun": {"event": "pull_request", "workflow": {"name": workflow, "databaseId": len(workflow)}}}}
+                "app": {"databaseId": app}, "workflowRun": {"event": "pull_request", "workflow": {"name": workflow, "databaseId": number or len(workflow)}}}}
 
 
 class FakeGitHub:
@@ -365,6 +365,15 @@ def test_wait_after_merge():
     after("unless the user says there are none", 0, "NO CHECKS ran on main", {merge: [[]]}, "--allow-no-checks")
     after("only skipped checks are not a pass", 1, "NO CHECKS ran on main", {merge: [[skipped]]})
     after("a skipped rerun does not replace a cancelled one", 1, "not run again on main", {merge: [[cancelled]], newer: [[lint, skipped]]}, tip=newer)
+    after("a skipped job does not count as run because its workflow did", 1, "not run again on main",
+          {merge: [[cancelled]], newer: [[skipped, check_run("Changes", "COMPLETED", "SUCCESS")]]}, tip=newer)
+    after("a matrix job cancelled before it had its final name counts as run", 0, "PASSED 1 checks",
+          {merge: [[cancelled]], newer: [[check_run("Test (ubuntu)", "COMPLETED", "SUCCESS")]]}, tip=newer)
+    after("two workflows with the same name are both seen", 1, "FAILED Test",
+          {merge: [[check_run("Test", "COMPLETED", "FAILURE", number=8), check_run("Test", "COMPLETED", "SUCCESS", number=9)]]})
+    after("a failure that registers after a cancellation is not missed", 1, f"checks failed on main at {merge}",
+          {merge: [[cancelled], [cancelled], [cancelled, check_run("Lint", "COMPLETED", "FAILURE", workflow="Lint")]], newer: [[good]]},
+          tip=newer, grace=0.5)
     slow = check_run("Lint", "IN_PROGRESS", None, workflow="Lint")
     after("a check still running beside a cancelled one is waited for", 1, f"checks failed on main at {merge}",
           {merge: [[cancelled, slow], [cancelled, check_run("Lint", "COMPLETED", "FAILURE", workflow="Lint")]], newer: [[good]]}, tip=newer)

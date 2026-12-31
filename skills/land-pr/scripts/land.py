@@ -227,12 +227,14 @@ def latest_checks(pull: dict) -> list[dict]:
         result = node.get("state") or (node["conclusion"] if done else "PENDING")
         bucket = {"SUCCESS": "pass", "NEUTRAL": "pass", "SKIPPED": "skipping",
                   "PENDING": "pending", "EXPECTED": "pending"}.get(result, "fail")
-        key = node["name"], app, workflow.get("event"), (workflow.get("workflow") or {}).get("name")
+        kind = workflow.get("workflow") or {}
+        # By ID: two workflows can have the same name.
+        source = app, workflow.get("event"), kind.get("databaseId") or kind.get("name") or node["name"]
+        key = node["name"], source
         if key not in latest or when >= latest[key]["when"]:
             latest[key] = {"name": node["name"], "app": app, "bucket": bucket, "when": when,
                            "cancelled": result in ("CANCELLED", "STALE"),
-                           "source": (app, workflow.get("event"), (workflow.get("workflow") or {}).get("databaseId") or node["name"]),
-                           "workflow": (workflow.get("workflow") or {}).get("name") or node["name"],
+                           "source": source, "workflow": kind.get("name") or node["name"],
                            "required": node["isRequired"], "link": node.get("link") or ""}
     return list(latest.values())
 
@@ -497,7 +499,7 @@ def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
     base, merged = snap["pr"]["baseRefName"], (snap["pr"]["mergeCommit"] or {}).get("oid")
     if not merged:
         raise LandError("GitHub does not name the merge commit yet: try again")
-    commit, owed = merged, {}  # owed: cancelled workflows that must run on the newer commit
+    commit, owed = merged, {}  # owed: cancelled checks that must run on the newer commit
     known, since = None, time.monotonic()
     print(f"{snap['pr']['url']} is merged as {merged}")
     while True:
@@ -518,17 +520,21 @@ def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
         if state["more"]:
             print("more than 100 checks: this script cannot see them all, so look on GitHub")
             return EXIT_ACTION
-        if superseded and not pending and not late:  # a check still running here could fail
+        # Workflows register one by one, some only after another has finished: believe a finished
+        # list only when it has stayed the same for a while.
+        if pending or (found := {(c["source"], c["name"]) for c in checks}) != known:
+            known, since = None if pending else found, time.monotonic()
+        settled = not pending and time.monotonic() - since >= NO_CHECKS_GRACE
+        if superseded and settled and not late:
             print(f"a newer push cancelled checks of {commit[:12]}; following {tip}, which contains the merge")
-            owed |= {c["source"]: c["workflow"] for c in failed}
+            owed |= {(c["source"], c["name"]): c["workflow"] for c in failed}
             commit, known, since = tip, None, time.monotonic()
             continue
         ran = {c["source"] for c in checks if c["bucket"] == "pass"}
-        absent = sorted({name for source, name in owed.items() if source not in ran})
-        # Workflows register one by one: believe a finished list only when it has stopped growing.
-        if (found := {(c["source"], c["name"]) for c in checks}) != known:
-            known, since = found, time.monotonic()
-        if not pending and not superseded and time.monotonic() - since >= NO_CHECKS_GRACE:
+        # A matrix job cancelled early has no final name, so its workflow counts, unless the job itself was skipped.
+        skipped = {(c["source"], c["name"]) for c in checks if c["bucket"] == "skipping"}
+        absent = sorted({name for job, name in owed.items() if job[0] not in ran or job in skipped})
+        if settled and not superseded:
             if absent:
                 print(f"cancelled and not run again on {base} at {commit}: {plain(', '.join(absent))}")
                 return EXIT_ACTION
@@ -538,10 +544,10 @@ def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
             print(f"NO CHECKS ran on {base} at {commit}: nothing confirms that the merge works")
             return EXIT_OK if args.allow_no_checks else EXIT_ACTION
         if late:
-            for name in dict.fromkeys(pending or absent or ["more checks may still start"]):
+            for name in dict.fromkeys(pending or absent or [f"more checks may still start: this takes a --timeout above {NO_CHECKS_GRACE}"]):
                 print(f"WAITING {plain(name)}")
             return EXIT_WAITING
-        time.sleep(args.interval)
+        time.sleep(max(0, min(args.interval, args.timeout - (time.monotonic() - start))))
 
 
 def cmd_wait(args: argparse.Namespace) -> int:
@@ -596,7 +602,7 @@ def remove_worktree(folder: str, primary: str) -> str | None:
         return f"its worktree {folder} has uncommitted changes"
     # git status says nothing about edits to files marked assume-unchanged (lower case) or skip-worktree (S).
     marked = [line[2:] for line in git("-C", folder, "ls-files", "-v", "-z").stdout.split("\0") if line and (line[0].islower() or line[0] == "S")]
-    if hidden := [name for name in marked if os.path.lexists(path / name)]:
+    if hidden := [name for name in marked if os.path.lexists(path / name) or re.search("[\ufffd\n]", name)]:  # or a name that was not read exactly
         return f"its worktree {folder} has files whose changes git was told to ignore: {plain(', '.join(hidden[:5]))}"
     # Folders end in "/". A file called .venv is not a cache.
     if own := [name for line in lines if not (name := line[3:]).endswith("/") or name.rstrip("/").rsplit("/", 1)[-1] not in CACHES]:

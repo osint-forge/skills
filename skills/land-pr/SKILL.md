@@ -121,7 +121,7 @@ uv run <skill>/scripts/land.py wait 123
 
 For a merged PR, `wait` follows the base branch's CI for the merge commit, or for the newest
 commit when a later push cancelled those checks. It takes at least a
-minute, because checks can start late. Exit code 8 means run it again. `NO CHECKS` means
+minute, because checks can start late, so keep `--timeout` well above 60. Exit code 8 means run it again. `NO CHECKS` means
 that nothing tested the merge: say so in the report. When the repository says how, also
 take a read-only look at the deployment. If something broke, report it and propose a fix or
 a revert; do not start either unasked.
