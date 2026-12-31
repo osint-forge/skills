@@ -41,7 +41,7 @@ CACHES = {"node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache"
 CONTEXTS = """contexts(first: 100) { pageInfo { hasNextPage } nodes {
         ... on CheckRun { name status conclusion startedAt completedAt link: detailsUrl
           isRequired(pullRequestNumber: $number)
-          checkSuite { app { databaseId } workflowRun { event workflow { name } } } }
+          checkSuite { app { databaseId } workflowRun { event workflow { name databaseId } } } }
         ... on StatusContext { name: context state createdAt link: targetUrl
           isRequired(pullRequestNumber: $number) } } }"""
 
@@ -231,7 +231,8 @@ def latest_checks(pull: dict) -> list[dict]:
         if key not in latest or when >= latest[key]["when"]:
             latest[key] = {"name": node["name"], "app": app, "bucket": bucket, "when": when,
                            "cancelled": result in ("CANCELLED", "STALE"),
-                           "source": (app, (workflow.get("workflow") or {}).get("name") or node["name"]),
+                           "source": (app, workflow.get("event"), (workflow.get("workflow") or {}).get("databaseId") or node["name"]),
+                           "workflow": (workflow.get("workflow") or {}).get("name") or node["name"],
                            "required": node["isRequired"], "link": node.get("link") or ""}
     return list(latest.values())
 
@@ -496,45 +497,50 @@ def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
     base, merged = snap["pr"]["baseRefName"], (snap["pr"]["mergeCommit"] or {}).get("oid")
     if not merged:
         raise LandError("GitHub does not name the merge commit yet: try again")
-    commit, since, owed, seen = merged, time.monotonic(), set(), None
+    commit, owed = merged, {}  # owed: cancelled workflows that must run on the newer commit
+    known, since = None, time.monotonic()
     print(f"{snap['pr']['url']} is merged as {merged}")
     while True:
         state = patiently(lambda: commit_checks(snap, commit), args, start)
         checks, tip = state["checks"], state["tip"]
+        late = time.monotonic() - start >= args.timeout
         failed = [c for c in checks if c["bucket"] == "fail"]
-        cancelled = {c["source"] for c in failed if c["cancelled"]}
-        if cancelled and all(c["cancelled"] for c in failed) and tip and tip != commit:
+        pending = [c["name"] for c in checks if c["bucket"] == "pending"]
+        superseded = False
+        if failed and all(c["cancelled"] for c in failed) and tip and tip != commit:
             compare = f"repos/{snap['owner']}/{snap['name']}/compare/{merged}...{tip}"
-            if patiently(lambda: json.loads(gh("api", "--hostname", snap["host"], compare)), args, start)["status"] == "ahead":
-                print(f"a newer push cancelled checks of {commit[:12]}; following {tip}, which contains the merge")
-                commit, since, owed, seen = tip, time.monotonic(), owed | cancelled, None
-                continue
-        for item in failed:
-            print(f"FAILED {plain(item['name'])}{' (cancelled)' if item['cancelled'] else ''}  {item['link']}")
-        if failed:
+            superseded = patiently(lambda: json.loads(gh("api", "--hostname", snap["host"], compare)), args, start)["status"] == "ahead"
+        if failed and not superseded:
+            for item in failed:
+                print(f"FAILED {plain(item['name'])}{' (cancelled)' if item['cancelled'] else ''}  {item['link']}")
             print(f"checks failed on {base} at {commit}")
             return EXIT_ACTION
-        pending = [c["name"] for c in checks if c["bucket"] == "pending"]
-        absent = sorted(name for _, name in owed - {c["source"] for c in checks})
-        # Checks register one by one: believe a finished list only when the next look shows the same.
-        settled = not pending and seen == len(checks)
-        if settled and checks and not absent:
-            if state["more"]:
-                print("more than 100 checks: this script cannot see them all, so look on GitHub")
-                return EXIT_ACTION
-            print(f"PASSED {len(checks)} checks on {base} at {commit}")
-            return EXIT_OK
-        if settled and time.monotonic() - since >= NO_CHECKS_GRACE:
+        if state["more"]:
+            print("more than 100 checks: this script cannot see them all, so look on GitHub")
+            return EXIT_ACTION
+        if superseded and not pending and not late:  # a check still running here could fail
+            print(f"a newer push cancelled checks of {commit[:12]}; following {tip}, which contains the merge")
+            owed |= {c["source"]: c["workflow"] for c in failed}
+            commit, known, since = tip, None, time.monotonic()
+            continue
+        ran = {c["source"] for c in checks if c["bucket"] == "pass"}
+        absent = sorted({name for source, name in owed.items() if source not in ran})
+        # Workflows register one by one: believe a finished list only when it has stopped growing.
+        if (found := {(c["source"], c["name"]) for c in checks}) != known:
+            known, since = found, time.monotonic()
+        if not pending and not superseded and time.monotonic() - since >= NO_CHECKS_GRACE:
             if absent:
                 print(f"cancelled and not run again on {base} at {commit}: {plain(', '.join(absent))}")
                 return EXIT_ACTION
+            if ran:
+                print(f"PASSED {sum(c['bucket'] == 'pass' for c in checks)} checks on {base} at {commit}")
+                return EXIT_OK
             print(f"NO CHECKS ran on {base} at {commit}: nothing confirms that the merge works")
-            return EXIT_OK
-        if time.monotonic() - start >= args.timeout:
-            for name in dict.fromkeys(pending or absent or ["checks to appear"]):
+            return EXIT_OK if args.allow_no_checks else EXIT_ACTION
+        if late:
+            for name in dict.fromkeys(pending or absent or ["more checks may still start"]):
                 print(f"WAITING {plain(name)}")
             return EXIT_WAITING
-        seen = len(checks)
         time.sleep(args.interval)
 
 
@@ -588,7 +594,12 @@ def remove_worktree(folder: str, primary: str) -> str | None:
     lines = [line for line in status.split("\0") if line]
     if any(not line.startswith("!! ") for line in lines):
         return f"its worktree {folder} has uncommitted changes"
-    if own := [name for line in lines if (name := line[3:].rstrip("/")).rsplit("/", 1)[-1] not in CACHES]:
+    # git status says nothing about edits to files marked assume-unchanged (lower case) or skip-worktree (S).
+    marked = [line[2:] for line in git("-C", folder, "ls-files", "-v", "-z").stdout.split("\0") if line and (line[0].islower() or line[0] == "S")]
+    if hidden := [name for name in marked if os.path.lexists(path / name)]:
+        return f"its worktree {folder} has files whose changes git was told to ignore: {plain(', '.join(hidden[:5]))}"
+    # Folders end in "/". A file called .venv is not a cache.
+    if own := [name for line in lines if not (name := line[3:]).endswith("/") or name.rstrip("/").rsplit("/", 1)[-1] not in CACHES]:
         return f"its worktree {folder} has ignored files that would be lost: {plain(', '.join(own[:5]))}{', ...' if len(own) > 5 else ''}"
     try:
         git("worktree", "remove", folder)

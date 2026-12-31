@@ -59,7 +59,7 @@ def reviews(state, *authors):
 def check_run(name, status, conclusion, required=True, app=1, when="2026-01-01T00:00:00Z", workflow="CI"):
     return {"name": name, "status": status, "conclusion": conclusion, "isRequired": required, "startedAt": when,
             "completedAt": None, "link": "https://x.invalid/2", "checkSuite": {
-                "app": {"databaseId": app}, "workflowRun": {"event": "pull_request", "workflow": {"name": workflow}}}}
+                "app": {"databaseId": app}, "workflowRun": {"event": "pull_request", "workflow": {"name": workflow, "databaseId": len(workflow)}}}}
 
 
 class FakeGitHub:
@@ -335,6 +335,7 @@ def test_wait_after_merge():
     good, bad = check_run("Test", "COMPLETED", "SUCCESS"), check_run("Test", "COMPLETED", "FAILURE")
     running, cancelled = check_run("Test", "IN_PROGRESS", None), check_run("Test", "COMPLETED", "CANCELLED")
     lint = check_run("Lint", "COMPLETED", "SUCCESS", workflow="Lint")
+    skipped = check_run("Test", "COMPLETED", "SKIPPED")
 
     def after(name, code, text, commits, *flags, tip=merge, grace=0, **fields):
         hub = FakeGitHub()
@@ -349,19 +350,28 @@ def test_wait_after_merge():
             land.NO_CHECKS_GRACE = before
         check(name, got == code and text in out, (got, out))
 
-    after("after the merge, wait follows the base branch", 0, f"PASSED 1 checks on main at {merge}", {merge: [[], [running], [good]]})
-    after("a check that registers late is not missed", 1, "FAILED Test", {merge: [[lint], [lint, running], [lint, bad]]})
+    after("after the merge, wait follows the base branch", 0, f"PASSED 1 checks on main at {merge}", {merge: [[], [running], [good]]}, grace=0.2)
+    after("a check that registers late is not missed", 1, "FAILED Test", {merge: [[lint], [lint], [lint], [lint, running], [lint, bad]]}, grace=0.5)
     after("a failure on the base branch is reported", 1, f"checks failed on main at {merge}", {merge: [[bad]]}, tip=newer)
     after("checks cancelled by a newer push are followed there", 0, f"PASSED 1 checks on main at {newer}",
-          {merge: [[running], [cancelled]], newer: [[], [running], [good]]}, tip=newer)
+          {merge: [[running], [cancelled]], newer: [[], [running], [good]]}, tip=newer, grace=0.2)
     after("a real failure is not hidden by a newer push", 1, f"checks failed on main at {merge}",
           {merge: [[cancelled, check_run("Lint", "COMPLETED", "FAILURE")]]}, tip=newer)
     after("cancelled checks that never ran again are not a pass", 1, "not run again on main",
           {merge: [[cancelled]], newer: [[lint]]}, tip=newer)
     after("checks cancelled by hand are a failure", 1, "(cancelled)", {merge: [[cancelled]]})
     after("a rewritten base branch is not followed", 1, "(cancelled)", {merge: [[cancelled]]}, tip=newer, relation="diverged")
-    after("a base branch without checks is said out loud", 0, "NO CHECKS ran on main", {merge: [[]]})
-    after("wait gives checks time to register", 8, "WAITING checks to appear", {merge: [[]]}, "--timeout", "0", grace=60)
+    after("a base branch without checks is not a pass", 1, "NO CHECKS ran on main", {merge: [[]]})
+    after("unless the user says there are none", 0, "NO CHECKS ran on main", {merge: [[]]}, "--allow-no-checks")
+    after("only skipped checks are not a pass", 1, "NO CHECKS ran on main", {merge: [[skipped]]})
+    after("a skipped rerun does not replace a cancelled one", 1, "not run again on main", {merge: [[cancelled]], newer: [[lint, skipped]]}, tip=newer)
+    slow = check_run("Lint", "IN_PROGRESS", None, workflow="Lint")
+    after("a check still running beside a cancelled one is waited for", 1, f"checks failed on main at {merge}",
+          {merge: [[cancelled, slow], [cancelled, check_run("Lint", "COMPLETED", "FAILURE", workflow="Lint")]], newer: [[good]]}, tip=newer)
+    after("pushes that keep cancelling do not outlast the timeout", 8, "WAITING", {merge: [[cancelled]]}, "--timeout", "0", tip=newer)
+    after("a cancelled check on a full page is not followed", 1, "more than 100 checks", {merge: [[cancelled]]}, tip=newer, more_checks=True)
+    after("a passing list is not believed until it stops growing", 8, "more checks may still start", {merge: [[good]]}, "--timeout", "0", grace=60)
+    after("wait gives checks time to register", 8, "WAITING more checks may still start", {merge: [[]]}, "--timeout", "0", grace=60)
     after("a running check after the timeout", 8, "WAITING Test", {merge: [[running]]}, "--timeout", "0")
     after("more checks than one page are not a pass", 1, "more than 100 checks", {merge: [[good]]}, more_checks=True)
 
@@ -514,6 +524,16 @@ def test_local(root):
     (linked / "my.cfg").write_text("mine", encoding="utf-8")
     keeps_worktree("a worktree with ignored files of the user stays", "would be lost: my.cfg")
     (linked / "my.cfg").unlink()
+    (repo / ".git" / "info" / "exclude").write_text("node_modules\n", encoding="utf-8")
+    (linked / "node_modules").write_text("mine", encoding="utf-8")
+    keeps_worktree("a file named like a cache folder stays", "would be lost: node_modules")
+    (linked / "node_modules").unlink()
+    for flag in ("assume-unchanged", "skip-worktree"):
+        git(linked, "update-index", f"--{flag}", "one")
+        (linked / "one").write_text("mine", encoding="utf-8")
+        keeps_worktree(f"edits hidden by {flag} stay", "told to ignore: one")
+        (linked / "one").write_text("one", encoding="utf-8")
+        git(linked, "update-index", f"--no-{flag}", "one")
     git(repo, "worktree", "lock", str(linked))
     keeps_worktree("a locked worktree stays", "could not be removed")
     git(repo, "worktree", "unlock", str(linked))
