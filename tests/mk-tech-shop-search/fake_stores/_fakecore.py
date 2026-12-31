@@ -28,7 +28,7 @@ CAPS = {
               "ean_in_detail", "stock_qty", "per_location_stock", "warranty"],
     "anhoch": ["search", "categories", "list", "detail", "stock_qty", "per_location_stock", "warranty"],
     "neksio": ["search", "categories", "list", "detail", "ean_in_detail", "stock_qty", "warranty"],
-    "ddstore": ["search", "categories", "list", "detail", "facets", "filter", "ean_in_listing", "ean_in_detail", "warranty"],
+    "ddstore": ["search", "categories", "list", "detail", "facets", "filter", "ean_in_detail", "warranty"],
     "neptun": ["search", "categories", "list", "detail", "ean_in_listing", "ean_in_detail",
                "per_location_stock", "warranty"],
     "hivetec": ["search", "categories", "list", "detail", "facets", "filter", "warranty", "delivery_estimate"],

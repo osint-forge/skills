@@ -975,5 +975,33 @@
 "attributes": {
 "Боја": "Беж"
 }
+},
+{
+"store": "setec",
+"id": "1901",
+"sku": "1901",
+"title": "SAMSUNG 1TB SSD 990 M.2 PCI-E NVMe",
+"url": "https://setec.mk/products/samsung-1tb-ssd-990-1901",
+"brand": "Samsung",
+"price_mkd": 10669,
+"regular_price_mkd": null,
+"in_stock": true,
+"stock_note": null,
+"category": "SSD",
+"ean": "8806099020699",
+"mpn": null,
+"warranty": "24 месеци",
+"specs": "SAMSUNG 1TB SSD 990 M.2 PCI-E NVMe",
+"per_location_stock": [
+{
+"location": "Скопје Центар",
+"in_stock": true,
+"quantity": 2
+}
+],
+"extra": {
+"min_web_price_with_vat": 19790
+},
+"attributes": null
 }
 ]
