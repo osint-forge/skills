@@ -196,7 +196,7 @@ def test_project(root):
           "from merged PRs: 1\n- #3 (merged 3d ago): The compose file on the server needs the same check" in out
           and "ollow-up" not in out and "Faster" not in out and "#2 (merged" not in out, out)
     for text, expected in (("The rest goes in a follow-up.", True), ("Left as follow-ups: caching", True),
-                           ("Will follow up later", True), ("A follow-up PR adds it", True), ("Will follow up to fix retries.", True),
+                           ("Will follow up later", True), ("A follow-up PR adds it", True), ("Follow-ups are needed for caching", True), ("Will follow up to fix retries.", True),
                            ("Follow-up to #9.", False), ("Follow-up to o/r#9: faster", False),
                            ("Members that approved skip follow-up rounds", False)):
         check(f"left to do or not: {text}", bool(facts.FOLLOW_UP.search(text)) == expected)
