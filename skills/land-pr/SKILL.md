@@ -26,10 +26,11 @@ a failed check, a conflict or requested changes, landing other PRs, or changing
 production by hand. Rules from the user or the repository win when they are stricter.
 
 When the user asked only for the merge ("merge it", or "sure" when you proposed it), they
-agreed to the commit they know about. Still do step 1, and skip steps 2 and 3 only when that
-commit was already reviewed at the depth it needs. Their answer allows no commit or push: if
-the PR needs a fix, has moved to another commit, or lacks local work that belongs to it, say
-so and ask first.
+agreed to the commit and base branch they know about. Still do step 1, and skip steps 2 and 3
+only when that commit was already reviewed at the depth it needs. Their answer allows no
+commit or push: if the PR needs a fix, has moved to another commit or base branch, or lacks
+local work that belongs to it, say so and ask first. The same goes for `--admin` when they
+were not told that the merge skips a missing approval, so say that when you propose it.
 
 When something here says to ask, give the PR link, what blocks it and your
 recommendation, then wait. An earlier "sure" about something else is not an answer.
