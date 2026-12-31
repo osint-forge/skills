@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -43,7 +44,6 @@ CONTEXT_FILE = "context.md"
 BRIEF_FILE = "brief.md"
 LEDGER_FILE = "ledger.md"
 FINDINGS_FILE = "findings.md"
-LOCK_FILE = ".lock"
 TODO_MARK = "TODO(agent):"
 PLACEHOLDERS = ("model", "effort", "launcher", "prompt_file", "inputs", "cwd", "final", "usage", "settings", "base")
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")
@@ -1065,31 +1065,28 @@ def has_text(value, *fields: str) -> bool:
 def lock_session(out: Path) -> None:
     """Keep other council commands out of this output folder: they would replace each other's files.
 
-    The system drops the lock when the process ends, however it ends, so none is ever left behind.
+    The lock file is empty and lives in the temp folder, so it can be held while the output folder is
+    deleted. The system drops the lock when the process ends, however it ends.
     """
     global _session_lock
-    file = (out / LOCK_FILE).open("a+b")
-    busy = False
-    if os.name == "nt":
-        import msvcrt
+    name = hashlib.sha256(os.path.normcase(out).encode("utf-8")).hexdigest()[:16]
+    file = (Path(tempfile.gettempdir()) / f"council-review-{name}.lock").open("a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
 
-        file.seek(0)
-        try:
+            file.seek(0)
             msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            busy = True
-    else:
-        import fcntl
+        else:
+            import fcntl
 
-        try:
             fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            busy = True
-        except OSError:
-            pass  # some network drives have no locks: work without one
-    if busy:
-        file.close()
-        raise CouncilError(f"another council command is working in {out}; wait for it to finish, or use another --out")
+    except OSError as error:
+        if error.errno not in (errno.ENOLCK, errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP):  # a drive without locks
+            file.close()
+            if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                raise
+            raise CouncilError(f"another council command is working in {out}; wait for it to finish, or use another --out") from error
     _session_lock = file
 
 
@@ -1263,11 +1260,11 @@ def cmd_prepare(args: argparse.Namespace) -> int:
     default_out = Path(tempfile.gettempdir()) / "council-review" / f"{repo.name}-{repo_id}-{safe_label(label)}"
     out = (args.out or default_out).resolve()
     check_out_folder(out, repo)
+    lock_session(out)
     previous = out / SESSION_FILE
-    if out.is_dir() and any(p.name != LOCK_FILE for p in out.iterdir()) and not previous.is_file():
+    if out.is_dir() and any(out.iterdir()) and not previous.is_file():
         raise CouncilError(f"--out {out} is a non-empty folder without a council session; use a new folder")
     out.mkdir(parents=True, exist_ok=True)
-    lock_session(out)
     checkout = out / WORKTREE_DIRNAME
 
     def reset_previous() -> None:
@@ -1852,9 +1849,8 @@ def drop_approved(
 
 def cmd_run(args: argparse.Namespace) -> int:
     out = args.out.resolve()
-    load_session(out)
     lock_session(out)
-    session = load_session(out)  # again: another command may have replaced it before the lock
+    session = load_session(out)
     checkout, inputs, repo = Path(session["checkout"]), Path(session["inputs"]), Path(session["repo"])
     if args.retry_failed:
         if plan_retry(args, out, session) is None:
@@ -2073,14 +2069,13 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 def cmd_cleanup(args: argparse.Namespace) -> int:
     out = args.out.resolve()
-    session = load_session(out)
     lock_session(out)
+    session = load_session(out)
     if session.get("worktree"):
         removed = remove_worktree(out)
         say(f"removed worktree {out / WORKTREE_DIRNAME}" if removed else "no worktree to remove")
     if args.all:
         check_out_folder(out, Path(session["repo"]))
-        unlock_session()  # Windows does not delete an open file
         remove_tree(out)
         say(f"removed {out}")
     return EXIT_OK
