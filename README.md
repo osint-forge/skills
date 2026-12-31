@@ -80,7 +80,7 @@ npx --yes html-validate@latest "**/*.html"
 docker run --rm -v "$PWD:/repo" -w /repo rhysd/actionlint:latest
 ```
 
-CI runs the suite on Ubuntu, Windows and macOS with Python 3.13,
+CI runs the suite on Ubuntu, Windows and macOS with Python 3.13, and on Ubuntu with 3.12,
 plus Ruff, markdownlint, html-validate and actionlint. No test needs network access;
 live shop checks are manual.
 

@@ -22,7 +22,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # One Python version; Ubuntu, Windows and macOS.
+          # Ubuntu, Windows and macOS, and the oldest Python that land-pr supports.
+          - os: ubuntu-latest
+            python: "3.12"
           - os: ubuntu-latest
             python: "3.13"
           - os: windows-latest

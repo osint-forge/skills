@@ -1289,5 +1289,20 @@ with tempfile.TemporaryDirectory() as tmp:
         council.gh = real_gh
     os.chdir(REPO)
 
+if os.name == "nt":  # Windows would otherwise run a program from the reviewed repository
+    with tempfile.TemporaryDirectory() as tmp:
+        (Path(tmp) / "codex.cmd").write_text("@echo planted", encoding="utf-8")
+        probe = (
+            "import importlib.util, os, sys\n"
+            "spec = importlib.util.spec_from_file_location('council', sys.argv[1])\n"
+            "council = importlib.util.module_from_spec(spec)\nspec.loader.exec_module(council)\n"
+            "council.main(['cleanup', '--out', 'missing'])\n"
+            "found = council.resolve_executable('codex')\n"
+            "print('planted' if found and not os.path.isabs(found[0]) else 'safe')\n"
+        )
+        env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
+        done = subprocess.run([sys.executable, "-B", "-c", probe, council.__file__], cwd=tmp, env=env, capture_output=True, text=True)
+        check("a program inside the repository is never run", done.stdout.strip().endswith("safe"), (done.stdout, done.stderr))
+
 print(f"\n{'FAILED' if fails else 'passed'}: {fails} failure(s)")
 sys.exit(1 if fails else 0)
