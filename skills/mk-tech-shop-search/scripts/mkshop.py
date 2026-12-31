@@ -136,7 +136,7 @@ REGISTRY = {
         sells="IT and electronics shop: PC components, printer consumables, "
               "peripherals, monitors, TVs, projectors, laptops, phones, "
               "networking, small home appliances, air conditioners.",
-        ean_search=False, ean_listing=True, ean_detail=True),
+        ean_search=False, ean_listing=False, ean_detail=True),
     "neptun": dict(
         name="Neptun", script="neptun.py", args=[],
         domains=["neptun.mk"],
@@ -4021,10 +4021,17 @@ def cmd_match(ctx, a):
     rescore()
     verify_status = {}
     # Verify: with an EAN reference, re-read the best candidates that have no
-    # EAN in shops whose detail carries one.
+    # EAN in shops whose detail carries one. A title that names only the model
+    # ('SAMSUNG 990') shares too few tokens to score, so near misses of the same
+    # tier and size take the places left; only their EAN can make them a match.
     if ref["ean"] and a.verify > 0:
+        def same_size(c):
+            sig = record_sig(c)
+            return sig.tiers == sig_ref.tiers and all(sig.units[u] & v for u, v in sig_ref.units.items()
+                                                      if sig.units.get(u))
+        short = [c for c in near if c["match"]["why_not"] == "too few shared tokens" and same_size(c)]
         todo = {}
-        for c in sorted(scored, key=lambda c: -c["match"]["score"]):
+        for c in sorted(scored, key=lambda c: -c["match"]["score"]) + short:
             k = c["store"]
             if c.get("ean") or k in dead or not ctx.ean_in_detail(k) or not (c.get("url") or c.get("id")):
                 continue

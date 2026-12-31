@@ -162,6 +162,10 @@ rc, d, err, dt = js(["match", "5099206103603"])
 check("match EAN: title derived", d["reference"]["title"] and "MASTER 3S" in d["reference"]["title"].upper())
 check("match EAN: skips stores whose search ignores EAN", set(d["reference"]["ean_search_skipped"]) == {"anhoch", "ddstore", "hivetec", "setra", "tehnomarket"})
 check("match EAN: pale grey not in same", not any("grey" in c["title"].lower() or "сив" in c["title"].lower() for c in d["results"] if c["match"]["group"] == "same"))
+rc, d, err, dt = js(["match", "8806099020699"])
+check("match EAN: a title that names only the model is confirmed by the EAN in detail",
+      [(c["store"], c["id"], c["match"]["confidence"]) for c in d["results"] if c["store"] == "ddstore"] == [("ddstore", "1904", "exact")],
+      [(c["store"], c["id"], c["match"]) for c in d["results"]])
 rc, d, err, dt = js(["match", "Logitech MX Master 3S"])
 check("match text: anywhere/master 3 rejected", not any("anywhere" in c["title"].lower() or c["title"].lower().endswith("master 3 graphite") for c in d["results"]))
 check("match text: offers split by open colour", len({c["match"].get("variant") for c in d["results"] if c["match"]["group"] == "same"}) == 2)

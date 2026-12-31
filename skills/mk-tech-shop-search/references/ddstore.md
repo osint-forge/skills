@@ -16,10 +16,11 @@ Use it for PC parts, peripherals, monitors, consumables, networking, refurbished
   - `products(search:, filter:{category_id, <attribute_code>:{eq|in}, price:{from,to}, sku:{in}}, pageSize, currentPage)` returns `total_count`, items and `aggregations`, which are the site's layered-navigation facets.
   - `route(url:)` resolves `<url_key>.html`, `pid/<sku>` and `catalog/product/view/id/<id>`.
   - `customAttributeMetadataV2` maps option ids to labels.
-- **Cost:** `list` = 3 requests + 1 per 300 products (a department of a few thousand products walks in well under a minute); `search` = 2 + 1 per 300 hits; `detail` = 1–2 GraphQL requests + the heavy product page (over a megabyte) for the offer list + 1 more when there are several offers (`--no-offers` skips the page).
-- **Fallback: server-rendered HTML** (`--backend html`; `auto` switches to it when GraphQL fails): category pages `/mk/<url_path>.html?<code>=<id>&p=N` (24 per page); product pages with JSON-LD and the "Повеќе информации" table; `categories` from the site menu (most but not all tree nodes, ids are url_paths). Listing cards carry no brand and no EAN; otherwise the backends match field for field (checked on TVs, TV equipment and internal SSDs: identical ids, sku, price, regular price, stock and url). "Прашај нѐ за цена" cards have no price box and no cart form; their id comes from the compare/wishlist link.
+- **Cost:** `list` = 3 requests + 1 per 300 products (a department of a few thousand products walks in well under a minute); `search` = 2 + 1 per 300 hits; `detail` = 1–2 GraphQL requests + the heavy product page (over a megabyte) for the part number and the offer list + 1 more when there are several offers (`--no-offers` skips the page, so `ean` and `mpn` stay null).
+- **Fallback: server-rendered HTML** (`--backend html`; `auto` switches to it when GraphQL fails): category pages `/mk/<url_path>.html?<code>=<id>&p=N` (24 per page); product pages with JSON-LD and the "Повеќе информации" table; `categories` from the site menu (most but not all tree nodes, ids are url_paths). Listing cards carry no brand; otherwise the backends match field for field (checked on TVs, TV equipment and internal SSDs: identical ids, sku, price, regular price, stock and url). "Прашај нѐ за цена" cards have no price box and no cart form; their id comes from the compare/wishlist link.
 - **Never request `custom_attributesV2` without `filters:{is_visible_on_front:true}`.** Unfiltered, it exposes internal distributor names, distributor SKUs and purchase prices.
-- **Server limits:** at most 10 aliases per query; `pageSize` up to at least 600; sort only by `name`/`position`/`relevance`/`brand` (no price sort); the `url_key` filter is ignored (returns the whole catalogue, so use `route`); `part_number` is not filterable.
+- **Server limits:** at most 10 aliases per query; `pageSize` up to at least 600; sort only by `name`/`position`/`relevance`/`brand` (no price sort); the `url_key` filter is ignored (returns the whole catalogue, so use `route`).
+- **No part number in GraphQL** (seen 2026-12-31): asking for `part_number` rejects the whole query. It is only on the product page ("Part Number" under "Повеќе информации"), so listings carry no `ean` or `mpn` and `detail` reads them from the page it already opens for the offers.
 
 ## Category model
 
@@ -46,7 +47,7 @@ Use it for PC parts, peripherals, monitors, consumables, networking, refurbished
 - **Results:** relevance order, with no cap. `usb` returns thousands of hits and all of them are retrievable.
 - **Broad and noisy.** Accessories and description mentions count: `смартфон` and `телевизор` each give well over a thousand hits. For a category of goods, use `list`. Search is for model names.
 - **Broader than the site's search box:** the same query finds more through GraphQL than through the site (`--backend html`): a little more for `ssd 1tb`, about half as many again for `телевизор`.
-- **Codes:** the КОД/sku is indexed (a КОД returns its product; several SKUs in one query OR together). Model codes that appear **in the title** are found like any word (`MZ-VAP4T0BW`, `75MLED950`; fuzzy matching can add a false hit, as with `P220S1TB25`). **EAN and the Part Number attribute are not indexed**: an EAN returns 0, and an MPN that is only in Part Number, such as `210-BWLP`, returns unrelated toner hits. Match on the listing `ean`/`mpn` fields instead.
+- **Codes:** the КОД/sku is indexed (a КОД returns its product; several SKUs in one query OR together). Model codes that appear **in the title** are found like any word (`MZ-VAP4T0BW`, `75MLED950`; fuzzy matching can add a false hit, as with `P220S1TB25`). **EAN and the Part Number attribute are not indexed**: an EAN returns 0, and an MPN that is only in Part Number, such as `210-BWLP`, returns unrelated toner hits. Compare the `ean`/`mpn` of `detail` records instead.
 - **`--category`** restricts the search to a category. `--in-stock` filters on the server.
 
 ## Prices
@@ -58,7 +59,7 @@ Use it for PC parts, peripherals, monitors, consumables, networking, refurbished
 - **Multi-offer products ("N понуди", Magnetix):**
   - One product page can bundle 2–4 supplier offers, each a hidden product with its own price, stock and warranty. This is common: about half of a sample of SSD cards had several.
   - Listings and `price_mkd` show the default "winning" offer (usually the cheapest available). That offer can be a different hidden product from the listed one, so the listed item's own offer can cost more than the price the page shows.
-  - `detail` lists every offer in `extra.offers` (`id`, `sku`, `price_mkd`, `in_stock`, `stock_note`, `warranty`, `ean`, `winner`). It appends to `stock_note` when a pricier offer is in stock while the winner is not (the cheap winner "ask", a dearer offer "1-3 дена").
+  - `detail` lists every offer in `extra.offers` (`id`, `sku`, `price_mkd`, `in_stock`, `stock_note`, `warranty`, `winner`). It appends to `stock_note` when a pricier offer is in stock while the winner is not (the cheap winner "ask", a dearer offer "1-3 дена").
   - The offer list's own stock words are `Call` (= Прашај за залиха), `48 Hours` (= 1-3 дена), `Yes` (seen only on "Во ДДСтор магацин" offers) and `по нарачка`. GraphQL enrichment replaces them with the real labels; `--backend html` maps them.
 - **Delivery** (FAQ, as of 2026-12-06): free for orders from 6,000 MKD (parcels up to 10 kg, zone 1), otherwise 224 MKD with VAT. Until at least 2026-10-03 the rule was free over 3,000 MKD (up to 5 kg), otherwise 150. The courier delivers in 1–5 working days after hand-over, up to 10 in rural areas. Heavier parcels and remote areas pay the courier tariff, quoted before payment. Cash on delivery adds 177 MKD + 1% and voids the free delivery. Pickup at the Skopje warehouse is free (Mon–Fri 09–16). `shipping_mkd` is 0 or 224 by that rule, so it is wrong for heavy goods: product weight is a placeholder 1 for every product.
 
@@ -86,7 +87,7 @@ Every product carries exactly one label from `if_in_stock` / `if_out_stock`. Mea
 
 ## Data-quality traps
 
-- **`ean`** = Part Number when it is a valid GTIN (the first valid one of a list like `EAN1,EAN2`). Otherwise the field holds an MPN (`mpn`: `210-BWLP`, `SM-S931BZSDEUC`), an internal number or `N/A`. EAN coverage varies by category: about 70% on monitors and vacuums, under half on TVs and about a fifth on phones. `detail` borrows the EAN from sibling offers when all of them agree (`extra.ean_from_offer`).
+- **`ean`** (`detail` only) = Part Number when it is a valid GTIN (the first valid one of a list like `EAN1,EAN2`). Otherwise the field holds an MPN (`mpn`: `210-BWLP`, `SM-S931BZSDEUC`), an internal number or `N/A`. EAN coverage varies by category: about 70% on monitors and vacuums, under half on TVs and about a fifth on phones.
 - **Brand** is the store's own option. It can be a distributor or house brand (`DDCom`).
 - **Titles** mix English, Macedonian and distributor shorthand. Duplicate listings of one model can exist with different prices and stock: hidden offers, colour variants, refurbished "(OUTLET) Used ...". Check `attributes.condition`, which is Refurbished on refurbished stock.
 - **URLs:** some products have no URL key, so their canonical is `/mk/pid/<sku>` and the `<url_key>.html` form returns 404. Always use the record `url`.
@@ -112,13 +113,13 @@ Every product carries exactly one label from `if_in_stock` / `if_out_stock`. Mea
 | symptom | cause and fix |
 |---|---|
 | Exit 3 `BLOCKED: HTTP 403 ... Just a moment` | UA lost or Cloudflare rule tightened. Check the session UA. If a Chrome UA is also challenged, nothing scriptable remains. |
-| "GraphQL unavailable ... falling back to HTML" | Endpoint removed or schema changed. Results still come (no brand/EAN in listings). Re-probe `categoryList`. |
+| "GraphQL unavailable ... falling back to HTML" | Endpoint removed or schema changed. Results still come (no brand in listings). The message names the rejected field: remove it from the query. Otherwise re-probe `categoryList`. |
 | `list` exit 2 "unknown category" | Use `categories --grep` (ids and slugs are stable; names can change). |
 | `list` exit 2 "is empty" | A hidden or placeholder category (e.g. Фрижидери). Try the parent or `search`. |
 | `list` exit 0, 0 rows, "WARNING ... genuine zero" | The category has products but none pass the filters / `--in-stock` / `price_mkd`. Loosen a filter. |
 | Price filter returns "too expensive" items | `price=` is net of VAT. Use `price_mkd=LO-HI`. |
 | `search` returns hundreds of accessories | Description matches. Use `list <category>` with `--filter`, or add a model word. |
-| `search` 0 hits for an EAN or MPN | Not indexed. Use the КОД, a model name, or `ean` from a listing. |
+| `search` 0 hits for an EAN or MPN | Not indexed. Use the КОД or a model name, then compare `ean` in `detail`. |
 | `in_stock` null on many items | "Прашај за залиха" (about 30% of the catalogue). Run `detail`: another offer may be in stock, or ask the shop. |
 | `price_mkd` null | "Прашај нѐ за цена" (mostly "По нарачка"). No online price exists. |
 | Listing price differs from the product's own offer | Multi-offer: the page shows the winning offer. See `detail` → `extra.offers`. |

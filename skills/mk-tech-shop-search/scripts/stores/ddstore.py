@@ -16,8 +16,8 @@ behind Cloudflare. Data sources, in order of preference:
   2. Server-rendered HTML (automatic fallback when GraphQL is unavailable, or --backend html):
      category pages /mk/<url_path>.html?<filters>&p=N (24 per page), search
      /mk/catalogsearch/result/?q=...&p=N, product pages (JSON-LD + "Повеќе информации" table).
-Product pages are also read in GraphQL mode by `detail`, for the Magnetix offer list
-("N понуди за овој производ"), which GraphQL does not expose.
+Product pages are also read in GraphQL mode by `detail`, for the Part Number (EAN or MPN) and
+the Magnetix offer list ("N понуди за овој производ"), which GraphQL does not expose.
 
 Cloudflare challenges non-browser User-Agents (python-requests default, curl, empty, headless),
 so a desktop Chrome UA is mandatory. Never request custom_attributesV2 without the
@@ -80,9 +80,9 @@ NOTES = ("price_mkd = VAT-inclusive final price of the default (winning) offer, 
          "NET of VAT (5% IT, 18% TV/appliances); use price_mkd=LO-HI for the real price. Search "
          "(GraphQL) ANDs words with fuzzy/transliterated matching over title+description and is "
          "broader than the site's search box; it does not index EAN/part numbers. ean = Part "
-         "Number when it is a valid GTIN. shipping_mkd: free from 6,000 MKD, else 224 (parcels "
+         "Number when it is a valid GTIN, in `detail` only (listings carry none). shipping_mkd: free from 6,000 MKD, else 224 (parcels "
          "up to 10 kg). Cloudflare challenges non-browser user agents.")
-CAPABILITIES = ["search", "categories", "list", "detail", "facets", "filter", "ean_in_listing",
+CAPABILITIES = ["search", "categories", "list", "detail", "facets", "filter",
                 "ean_in_detail", "warranty", "delivery_estimate"]
 
 PAGE_SIZE = 300            # GraphQL page size (server accepts at least 600; 300 items ~0.5 s)
@@ -125,7 +125,7 @@ CHALLENGE_MARKERS = ("<title>just a moment", "cf-chl", "cf_chl", "cf-turnstile",
                      "cf-error-details", "sorry, you have been blocked")
 
 LIST_FIELDS = """
-  id sku name url_key url_suffix canonical_url stock_status part_number
+  id sku name url_key url_suffix canonical_url stock_status
   price_range { minimum_price { regular_price { value } final_price { value } } }
   categories { id name url_path level }
   brand if_in_stock if_out_stock warranty promotion_type condition
@@ -136,7 +136,7 @@ DETAIL_FIELDS = LIST_FIELDS + """
     ... on AttributeValue { value }
     ... on AttributeSelectedOptions { selected_options { label value } } } }
 """
-OFFER_FIELDS = ("id sku name canonical_url url_key url_suffix stock_status part_number "
+OFFER_FIELDS = ("id sku name canonical_url url_key url_suffix stock_status "
                 "if_in_stock if_out_stock warranty "
                 "price_range { minimum_price { regular_price { value } final_price { value } } }")
 
@@ -510,8 +510,8 @@ class DDStore:
             "in_stock": in_stock,
             "stock_note": note,
             "category": self._category_path(it.get("categories") or [], prefer_path),
-            "ean": _gtin(it.get("part_number")),
-            "mpn": _mpn(it.get("part_number")),
+            "ean": None,        # GraphQL has no part number; `detail` reads it from the page
+            "mpn": None,
             "delivery_estimate": DELIVERY.get((note or "").lower()),
             "shipping_mkd": _shipping(price),
         }
@@ -747,6 +747,16 @@ class DDStore:
         return cards, total, page, first
 
     @staticmethod
+    def parse_specs(soup):
+        """The "Повеќе информации" table on a product page -> {label: value}."""
+        table = {}
+        for tr in soup.select("#product-attribute-specs-table tr"):
+            th, td = tr.select_one("th"), tr.select_one("td")
+            if th and td:
+                table[_collapse(th.get_text())] = _collapse(td.get_text(" "))
+        return table
+
+    @staticmethod
     def parse_offers(soup):
         """Magnetix offer list on a product page -> list of offers (empty when single-offer)."""
         out = []
@@ -793,11 +803,7 @@ class DDStore:
         offers = ld.get("offers") or {}
         if isinstance(offers, list):
             offers = offers[0] if offers else {}
-        table = {}
-        for tr in soup.select("#product-attribute-specs-table tr"):
-            th, td = tr.select_one("th"), tr.select_one("td")
-            if th and td:
-                table[_collapse(th.get_text())] = _collapse(td.get_text(" "))
+        table = self.parse_specs(soup)
         pid_el = main.select_one("input[name=product]") or main.select_one("[data-product-id]")
         pid = (pid_el.get("value") or pid_el.get("data-product-id")) if pid_el else None
         fin = main.select_one(".product-info-price [data-price-type=finalPrice]")
@@ -925,7 +931,7 @@ class DDStore:
         if re.fullmatch(r"\d{8,14}", query) or re.fullmatch(r"[A-Za-z0-9]+[-/][A-Za-z0-9/-]+", query):
             self.log(f"0 hits for {query!r}: DDStore search does not index EAN / Part Number "
                      f"(model codes match only when they are in the title); the 'КОД' (sku) is "
-                     f"indexed. Match EANs/MPNs via listings (`ean`/`mpn` fields) instead")
+                     f"indexed. Compare EANs/MPNs with `detail` records instead")
         elif len(query.split()) > 1:
             self.log(f"0 hits for {query!r}: every word must match; try fewer or more general words")
         else:
@@ -1322,23 +1328,26 @@ class DDStore:
             "specs": _collapse(" | ".join(x for x in (spec_rows, desc) if x)),
             "per_location_stock": None,   # not exposed; "Во ДДСтор магацин" is the only location hint
             "attributes": shown or None,
-            "extra": {"part_number": it.get("part_number"),
+            "extra": {"part_number": None,
                       "warranty_days": int(w) if w and w.isdigit() and w not in ("9999", "999") else None,
                       "offers": None},
         })
         return rec
 
     def _add_offers(self, rec):
-        """Read the product page's Magnetix offer list (GraphQL does not expose it); enrich each
-        offer from GraphQL (one aliased request per 10 offers)."""
+        """Read the product page's Part Number and Magnetix offer list (GraphQL exposes neither);
+        enrich each offer from GraphQL (one aliased request per 10 offers)."""
         try:
             r = self.html_get(rec["url"])
         except Blocked:
             raise
         except (StoreError, requests.RequestException) as e:
-            self.warn(f"product page {rec['url']} unavailable ({e}); offers unknown")
+            self.warn(f"product page {rec['url']} unavailable ({e}); part number and offers unknown")
             return
-        offers = self.parse_offers(BeautifulSoup(r.text, "html.parser"))
+        soup = BeautifulSoup(r.text, "html.parser")
+        pn = self.parse_specs(soup).get("Part Number")
+        rec["ean"], rec["mpn"], rec["extra"]["part_number"] = _gtin(pn), _mpn(pn), pn
+        offers = self.parse_offers(soup)
         if len(offers) < 2:
             rec["extra"]["offers"] = None
             return
@@ -1366,14 +1375,8 @@ class DDStore:
                 o["in_stock"], o["stock_note"] = _stock(in_label, out_label, salable)
                 o["sku"] = v.get("sku")
                 o["title"] = _collapse(v.get("name"))
-                o["ean"] = _gtin(v.get("part_number"))
                 o["url"] = self._gql_url(v)
         rec["extra"]["offers"] = offers
-        if not rec.get("ean"):
-            eans = {o.get("ean") for o in offers if o.get("ean")}
-            if len(eans) == 1:
-                rec["ean"] = eans.pop()
-                rec["extra"]["ean_from_offer"] = True
         self._annotate_offers(rec)
 
 

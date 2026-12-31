@@ -3,9 +3,9 @@
 # requires-python = ">=3.13"
 # dependencies = ["requests>=2.28", "beautifulsoup4>=4.11"]
 # ///
-"""Live smoke check: search every shop once and fail when a shop stops answering or
-its records lose their core fields. It calls the real shops, so it is not a test_*.py
-file and tests/run_all.py never runs it; the scheduled live-smoke workflow does.
+"""Live smoke check: search every shop once and fail when a shop stops answering,
+its records lose their core fields or a client falls back to a poorer source. It calls the
+real shops, so it is not a test_*.py file and tests/run_all.py never runs it; the scheduled live-smoke workflow does.
 
 Run: uv run tests/mk-tech-shop-search/live_smoke.py [--query logitech]"""
 import argparse
@@ -20,6 +20,12 @@ MKSHOP = os.path.join(ROOT, "skills", "mk-tech-shop-search", "scripts", "mkshop.
 # Share of records that must carry each field; a shop far below it has probably changed
 # its API or page structure. Price is looser: some shops list "ask for price" items.
 CORE = {"title": 0.95, "url": 0.95, "price_mkd": 0.5}
+# Fields that only some shops put in their listings, needed to match a product across shops.
+# On 2026-12-31 these shops filled them in at least 93% of the results for two brands.
+EXTRA = {
+    "brand": (0.5, {"setec", "anhoch", "neksio", "ddstore", "neptun", "hivetec", "ananas", "tehnomarket"}),
+    "ean": (0.5, {"setec", "neksio", "neptun", "ananas"}),
+}
 
 
 def main() -> int:
@@ -54,7 +60,9 @@ def main() -> int:
             problems.append(f"status {st['status']}: {st.get('message')}")
         elif not recs:
             problems.append(f"no results for {a.query!r}")
-        for field, share in CORE.items():
+        problems += [w for w in st.get("warnings") or [] if "falling back" in w]
+        fields = CORE | {f: share for f, (share, shops) in EXTRA.items() if key in shops}
+        for field, share in fields.items():
             filled = sum(1 for r in recs if r.get(field) not in (None, ""))
             if recs and filled / len(recs) < (share if a.min_filled is None else a.min_filled):
                 problems.append(f"{field} filled in {filled}/{len(recs)}")
