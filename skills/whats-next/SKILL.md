@@ -31,7 +31,8 @@ you have not.
 If the user named an area ("any UX improvements?", "issues on production?"), look there
 first and answer about that area; the general state matters only if something is on fire.
 When they ask about something the script does not cover, such as production or usage, look
-at it with the access you have, read-only, or say that you cannot.
+at it with the access you have, read-only, or say that you cannot. For production, use the
+`prod-check` skill when it is installed.
 
 ## 2. Choose
 

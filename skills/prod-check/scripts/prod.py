@@ -39,6 +39,7 @@ HOUR, DAY = 3600, 86400
 FIRST, LONGEST, SHORTEST = DAY, 7 * DAY, HOUR  # seconds of logs: first check, most, least
 MAX_LINES = 20000  # suspicious log lines read per service
 MAX_WIDTH = 20000  # bytes of one
+LISTED = 20  # different words at one place when similar errors share a line; one more starts another line
 SHOWN, SHOWN_NEW = 12, 50  # kinds of errors listed: known ones, and new or worse ones
 DISK_FULL = 85  # percent
 SSH_TIMEOUT = 150  # seconds for everything on one server
@@ -214,7 +215,7 @@ def write_state(path: Path, state: dict) -> None:
 # ------------------------------------------------------------------- on the server
 
 SUSPICIOUS = (r'error|exception|fatal|panic|critical|fail|unhandled|traceback|out of memory|segmentation fault|timed out|connection refused|"level": ?[56]0|(^|[^a-z0-9_.-])(err|ftl|crit|emerg)([^a-z0-9_.-]|$)'
-              r'|HTTP/[0-9.]+" 5[0-9][0-9]|"status": ?5[0-9][0-9]')
+              r'|HTTP/[0-9.]+" 5[0-9][0-9]|"(http)?_?status(_?code)?": ?5[0-9][0-9]')
 # How journalctl says it, unless it runs with -q. Log lines start with a time, so none looks like this.
 NO_ACCESS = "^Hint: You are currently not seeing messages|^No journal files were opened due to insufficient permissions"
 INSPECT = ('{"status":{{json .State.Status}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},'
@@ -276,7 +277,12 @@ LEVEL = re.compile(
     r"""|\[(trace|debug|info|notice|warn|warning|error|crit)\]""")
 QUIET = ("trace", "debug", "info", "notice", "log", "dbg", "inf", "10", "20", "30")
 WARNING = ("warn", "warning", "wrn", "40")
-NOT_ERRORS = re.compile(r"""\b(?:0|no|without) (?:\w+ )?(?:errors?|failures?|failed|exceptions?)\b|\b(?:err|errors?|fail(?:ed|ures?)|exceptions?)["']?\s*[=:]\s*(?:0\b|null|none|<?nil\b>?|false|\[\]|""|'')""", re.I)
+NOT_ERRORS = re.compile(  # "0 errors", "errors: 0", errorCount=0 and "error":null, but not "TypeError: null is not an object"
+    r"""\b(?:0|no|without) (?:\w+ )?(?:errors?|failures?|failed|exceptions?)\b"""
+    r"""|\b(?:errors|failures|failed|exceptions)\s*:\s*0(?:\.0+)?(?![\w./])"""
+    r"""|\b(?:\w*(?:err|errors?|failures?|failed|exceptions?|(?:error|fail|failed|failure|exception)s?_?count)(?:["']\s*:|["']?\s*=)\s*0(?:\.0+)?(?![\w./]))"""
+    r"""|\b(?:\w*(?:err|errors?|failures?|failed|exceptions?)(?:["']\s*:|["']?\s*=)|(?:err|errors?|failures?|failed)\s*:)\s*"""
+    r"""(?:\[\]|""|''|(?:null|none|<?nil>?|false)(?=\W*$|["'\s]*[,;)}\]]|\s+[\w.-]+=))""", re.I)
 SECRETS = [
     (re.compile(r"(://[^\s/:@]*):[^\s/@]+@"), r"\1:***@"),
     (re.compile(r"\b(bearer|basic)\s+[\w.~+/=-]{8,}", re.I), r"\1 ***"),
@@ -303,15 +309,18 @@ def message(line: str) -> str:
     except (ValueError, RecursionError):
         return line
     parts = []
-    for key in ("msg", "message", "event", "error", "err", "exception", "status"):
+    for key in ("msg", "message", "event", "error", "err", "exception", "status", "statusCode", "status_code", "httpStatus"):
         value = data.get(key)
         if isinstance(value, dict):
             value = value.get("message") or value.get("msg") or value.get("type")
-        if value and str(value) not in parts:
-            parts.append(str(value))
+        part = f"status {value}" if "status" in key.lower() else str(value)
+        if value and part not in parts:
+            parts.append(part)
     if isinstance(request := data.get("request"), dict):
         parts.append(" ".join(str(request[k]) for k in ("method", "host", "uri") if request.get(k)).split("?")[0])
-    return ": ".join(parts) or line
+    if all(part.startswith("status ") for part in parts):
+        return line  # a number alone does not say what happened
+    return ": ".join(parts)
 
 
 def level_of(line: str) -> str:
@@ -325,17 +334,24 @@ def level_of(line: str) -> str:
 
 
 def is_error(line: str) -> bool:
-    if re.search(r'HTTP/[\d.]+" 5\d\d|"status": ?5\d\d', line):
+    if re.search(r'HTTP/[\d.]+" 5\d\d|"(http)?_?status(_?code)?": ?5\d\d', line, re.I):
         return True
     if level_of(line) in QUIET:
         return False
     return bool(re.search(SUSPICIOUS, NOT_ERRORS.sub("", line), re.I))
 
 
+def without_numbers(text: str) -> str:
+    """Numbers and ids change from line to line. An HTTP error code stays: 403 and 503 are different problems."""
+    text = re.sub(r"\b((?:http(?:/[\d.]+)?|httperror|(?:http|response|error)?_?(?:status(?:_?code)?|code)|error)\W{1,3})([45]\d\d)\b",
+                  lambda m: m[1] + m[2].translate(str.maketrans("0123456789", "ghijklmnop")), text, flags=re.I)
+    text = re.sub(r"\b(?=[a-f-]*\d)[0-9a-f-]{8,}\b", "#", text, flags=re.I)
+    return re.sub(r"[0-9]+", "#", text)
+
+
 def fingerprint(service: str, text: str) -> str:
     """The same for repeats that differ only in numbers and ids. Only this hash is stored, never the text."""
-    text = re.sub(r"\b(?=[a-f-]*\d)[0-9a-f-]{8,}\b", "#", text.lower())
-    return hashlib.sha256(f"{service}\n{re.sub(r'[0-9]+', '#', text)[:200]}".encode()).hexdigest()[:16]
+    return hashlib.sha256(f"{service}\n{without_numbers(text.lower())[:200]}".encode()).hexdigest()[:16]
 
 
 def group(service: str, lines: list[str], ignored: list[str], checked: float = 0) -> tuple[dict[str, dict], int, int]:
@@ -360,6 +376,44 @@ def group(service: str, lines: list[str], ignored: list[str], checked: float = 0
             item["fresh"] += ago is None or time.time() - ago > checked
             item |= {"count": item["count"] + 1, "text": text[:300], "last": stamp[0].strip()[:19] if stamp else "?"}
     return found, skipped, quiet
+
+
+def alike(items: list[dict]) -> list[dict]:
+    """Puts errors of one service that differ in a few words on one line, with those words listed: one failing shop with
+    twelve feeds is one problem. Each item still counts as its own error in what is remembered."""
+    groups: list[dict] = []
+    buckets: dict[tuple, list[dict]] = {}
+    for item in items:
+        words = item["text"].split(" ")
+        shape = without_numbers(item["text"]).split(" ")
+        bucket = buckets.setdefault((item["host"], item["service"], item["warning"], len(shape)), [])
+        for group in bucket[:SHOWN_NEW]:  # more would not fit in the report anyway
+            differ = {n for n, word in enumerate(shape) if word != group["shape"][n]} | group["varies"]
+            # Names such as shop1 and shop2 count as the same word above, but are listed too.
+            listed = differ | group["listed"].keys() | {n for n, word in enumerate(shape) if words[n] != group["first_words"][n]
+                                                        and (re.search(r"[^\W\d_]", word) or re.search(r"(?:\d+\.){3}\d", words[n]))}
+            full = any(len(seen) == LISTED and words[n] not in seen for n, seen in group["listed"].items())
+            if len(differ) <= min(3, sum(bool(re.search(r"\w", word)) for word in shape) // 4) and not full:  # every word is shown: a rare one may matter most
+                group["varies"] |= differ
+                for n in listed:
+                    seen = group["listed"].setdefault(n, {group["first_words"][n]: group["count"]})
+                    seen[words[n]] = seen.get(words[n], 0) + item["count"]
+                group["count"] += item["count"]
+                group["was"] += item["was"]
+                group["now"] += item["now"]
+                group["last"] = max(group["last"], item["last"], key=lambda stamp: stamp.replace("?", ""))
+                group["first"] = min(group["first"], item["first"])
+                group["keys"].append(item["key"])
+                break
+        else:
+            groups.append(item | {"first_words": words, "shape": shape, "varies": set(), "listed": {}, "keys": [item["key"]]})
+            bucket.append(groups[-1])
+    for group in groups:
+        words = list(group["first_words"])
+        for n, seen in group["listed"].items():
+            words[n] = "{" + ", ".join(sorted(seen, key=lambda word: -seen[word])) + "}"
+        group["text"] = " ".join(words)
+    return sorted(groups, key=lambda group: (group["warning"], -group["count"]))
 
 
 # -------------------------------------------------------------------------- check
@@ -583,6 +637,10 @@ def live_versions(live: dict[str, list[str]]) -> tuple[list[str], list[str]]:
     return lines, missed
 
 
+def error_line(item: dict) -> str:
+    return f"{item['host']}: {item['service']}: {item['count']}x, last {item['last']}: {item['text']}"
+
+
 def check(name: str, note_path: Path, since: int | None) -> None:
     note, state_path = read_note(note_path), note_path.with_suffix(".state.json")
     state, missed = {"servers": {}, "errors": {}}, []
@@ -597,7 +655,8 @@ def check(name: str, note_path: Path, since: int | None) -> None:
         results = [job.result() for job in jobs]
 
     state["errors"] = {k: v for k, v in state["errors"].items() if now - v["last"] < FORGET}
-    broken, new, worse, still, live, postponed = [], [], [], [], {}, set()
+    broken, fresh, risen, repeated, live, postponed = [], [], [], [], {}, set()
+    earlier = dict(state["errors"])
     for result in results:
         broken += result["broken"]
         missed += result["missed"]
@@ -612,26 +671,31 @@ def check(name: str, note_path: Path, since: int | None) -> None:
                 measured = min(hours, result["gap"] / HOUR)
                 rate = item["fresh"] / max(1, measured)
             known = state["errors"].get(key)
-            line = f"{result['host']}: {item['service']}: {item['count']}x, last {item['last']}: {item['text']}"
+            item |= {"host": result["host"], "key": key, "first": known["first"] if known else now, "was": known["rate"] if known else 0, "now": rate}
             if not known:
-                new.append(line)
-                if len(new) > SHOWN_NEW:  # not shown, so it stays new, and the next check reads this time again
-                    postponed.add(result["host"])
-                    continue
+                fresh.append(item)
             elif item["fresh"] >= 10 and rate >= 3 * known["rate"]:
-                worse.append(f"{line} (was {known['rate']:.1f} an hour, now {rate:.1f}; first seen {clock(known['first'])})")
-                if len(worse) > SHOWN_NEW:
-                    postponed.add(result["host"])
-                    continue
+                risen.append(item)
             else:
                 if measured < 1 or not item["fresh"]:
                     rate = known["rate"]  # too little to measure a new one
-                still.append(f"{line} (first seen {clock(known['first'])})")
-            state["errors"][key] = {"first": known["first"] if known else now, "last": now, "rate": rate}
+                repeated.append(item)
+            state["errors"][key] = {"first": item["first"], "last": now, "rate": rate}
+    fresh, risen = alike(fresh), alike(risen)
+    for group in fresh[SHOWN_NEW:] + risen[SHOWN_NEW:]:  # not shown, so they stay new, and the next check reads this time again
+        postponed.add(group["host"])
+        for key in group["keys"]:
+            state["errors"].pop(key)
+            if key in earlier:
+                state["errors"][key] = earlier[key]
+    new = [error_line(group) for group in fresh]
+    worse = [f"{error_line(group)} (was {group['was']:.1f} an hour, now {group['now']:.1f}; first seen {clock(group['first'])})" for group in risen]
+    still = [f"{error_line(group)} (first seen {clock(group['first'])})" for group in alike(repeated)]
+    for result in results:
         if result["state"]:
             if result["host"] in postponed:
-                earlier = state["servers"].get(result["host"], {}).get("checked") or now
-                result["state"] |= {"checked": min(earlier, now - result["seconds"]), "unseen": True}
+                last = state["servers"].get(result["host"], {}).get("checked") or now
+                result["state"] |= {"checked": min(last, now - result["seconds"]), "unseen": True}
             state["servers"][result["host"]] = result["state"]
     broken += [line for kind, line in pages if kind == "broken"]
     missed += [line for kind, line in pages if kind == "missed"]
