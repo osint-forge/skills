@@ -13,6 +13,7 @@ format, so it works in any agent that supports skills.
 | [`council-review`](skills/council-review/) | Run a read-only multi-model review through Claude Code, Codex, Antigravity and OpenCode (optionally Cursor, Copilot and more OpenCode models), then verify findings, disagreements and scores. |
 | [`land-pr`](skills/land-pr/) | Take a GitHub PR to merged: a review that fits the risk, fixes, CI, a guarded merge of the reviewed commit, and cleanup. |
 | [`whats-next`](skills/whats-next/) | Answer "what next?" with one checked recommendation, or say that nothing is worth doing, and remember what you turned down. |
+| [`prod-check`](skills/prod-check/) | Check a project's live services read-only: what is down, which log errors are new or worse, disk space, and how far production is behind `main`. |
 
 The repository layout and test tooling support more skills; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
