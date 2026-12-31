@@ -124,6 +124,34 @@ rc, d, err, dt = js(["search", "galaxy a56", "--stores-dir", ALT, "--stores", "s
 check("missing client reported as error", d["stores"]["tehnomarket"]["status"] == "error" and "not found" in d["stores"]["tehnomarket"]["message"])
 check("--site after-subcommand fallback", d["stores"]["gjirafa50"]["status"] == "ok" and d["stores"]["zirafamall"]["status"] == "ok")
 
+# --- cheap accessories must not push the products out of sight
+with open(os.path.join(ALT, "data", "setec.json"), encoding="utf-8") as f:
+    alt = json.load(f)
+phone = next(r for r in alt if "a56" in r["title"].lower())
+for number, (title, price) in enumerate((("Футрола за Samsung Galaxy A56", 390), ("Заштитно стакло за Samsung Galaxy A56", 290))):
+    alt.append(phone | {"id": f"acc{number}", "sku": f"acc{number}", "title": title, "price_mkd": price, "ean": None})
+with open(os.path.join(ALT, "data", "setec.json"), "w", encoding="utf-8") as f:
+    json.dump(alt, f)
+A56_ALT = ["--stores-dir", ALT, "--stores", "setec"]
+rc, d, err, dt = js(["search", "galaxy a56", *A56_ALT])
+order = [(bool(r.get("accessory")), r["price_mkd"]) for r in d["results"]]
+check("accessories come after the products, each by price",
+      d["accessories_last"] == 2 and order == sorted(order) and order[-1] == (True, 390), order)
+rc, out, err, dt = run(["search", "galaxy a56", *A56_ALT])
+check("the footer says that accessories are last", "accessories listed last: 2" in out, out[-300:])
+rc, d, err, dt = js(["search", "galaxy a56", "--q", "футрола galaxy a56", *A56_ALT])
+ids = [r["id"] for r in d["results"]]
+check("an accessory the query asked for keeps its place by price",
+      d["accessories_last"] == 1 and len(ids) > 2 and ids[0] == "acc0" and ids[-1] == "acc1", ids)
+rc, d, err, dt = js(["search", "galaxy a56", "--sort", "title", *A56_ALT])
+check("another sort order is left alone", d["accessories_last"] == 0 and d["results"][0]["id"] == "acc0",
+      [r["title"] for r in d["results"]])
+sys.path.insert(0, os.path.dirname(M))
+import mkshop  # noqa: E402
+late = {"store": "setec", "found_by": ["galaxy a56"], "accessory": "futrola", "title": "Футрола за Galaxy A56"}
+check("accessories of a shop that timed out are found too",
+      mkshop.relevance_counts([late], {"setec": {"status": "timeout"}}) == {id(late)})
+
 # --- categories / list / facets
 rc, d, err, dt = js(["categories", "--grep", "телефон|phone"], {"FAKE_BLOCK": "setra"})
 check("categories merged with store column", rc == 0 and all("store" in r for r in d["results"]) and d["stores"]["setra"]["status"] == "blocked")
