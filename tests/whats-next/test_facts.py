@@ -141,6 +141,9 @@ def test_planted_program(root):
     (repo / "git.cmd").write_text("@echo planted>ran.txt\r\n", encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
     env["PATH"] = str(Path(shutil.which("git")).parent)  # without gh, so nothing reaches GitHub
+    if shutil.which("gh", path=env["PATH"]):
+        print("skip a program inside the project is never run: gh and git share a folder")
+        return
     done = subprocess.run([sys.executable, "-B", str(SCRIPT), "show"], cwd=repo, env=env, capture_output=True, encoding="utf-8")
     check("a program inside the project is never run", done.returncode == 0 and "Project: o/r" in done.stdout
           and "Open issues: gh is not installed" in done.stdout and not (repo / "ran.txt").exists(), done.stdout + done.stderr)

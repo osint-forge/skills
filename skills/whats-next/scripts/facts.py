@@ -92,7 +92,7 @@ def parse_remote(url: str) -> tuple[str, str] | None:
             settings = dict(line.split(" ", 1) for line in run("ssh", "-G", match[2]).splitlines() if " " in line)
             host, port = settings.get("hostname", host).lower(), port or settings.get("port")
         except Unavailable:
-            pass
+            pass  # without ssh, the name is used as written
     if host in ("github.com", "www.github.com", "ssh.github.com"):
         host = "github.com"
     elif port and port != {"http": "80", "https": "443", "git": "9418"}.get(scheme, "22"):
