@@ -89,9 +89,15 @@ def test_text():
           prod.is_error('{"level":"info","status":503}'))
     check("'0 errors' and error=null are not", not prod.is_error("done, 0 errors") and not prod.is_error('{"id":1,"error":null}'))
     check("a counter of zero is not", not prod.is_error("startup loadFailedCount=0.0 ms=3") and prod.is_error("startup loadFailedCount=0.5"))
+    check("words after null are read", all(map(prod.is_error, ("error=nil pointer dereference", "error=none of the servers answered", "failed=0/3 disks", "TypeError: null is not an object",
+                                                             "TypeError: 0 is not a function", "Exception: null")))
+          and not any(map(prod.is_error, ("error=null id=5", "lastError=none, id 5", "x error=false"))))
     check("a real error next to '0 failed' stays", prod.is_error("0 failed, then a fatal crash"))
     same = [prod.fingerprint("a", f"Order {n} failed after {n}ms id 5f3a{n}bcd99") for n in (17, 42)]
     check("numbers and ids do not make an error new", same[0] == same[1])
+    check("also in an access log", prod.fingerprint("a", 'GET / HTTP/1.1" 502 x') != prod.fingerprint("a", 'GET / HTTP/1.1" 504 x')
+          and prod.fingerprint("a", "statusCode=502 x") != prod.fingerprint("a", "statusCode=503 x")
+          and len(prod.group("a", ['{"msg":"proxy","status":502}', '{"msg":"proxy","status":503}'], [])[0]) == 2)
     check("another HTTP error code does", prod.fingerprint("a", "Feed x HTTPError HTTP 403") != prod.fingerprint("a", "Feed x HTTPError HTTP 503"))
     check("another service is another error", prod.fingerprint("b", "x") != prod.fingerprint("a", "x"))
     check("a JSON line is reduced to its message",
@@ -108,7 +114,8 @@ def test_text():
 
 def test_alike():
     def item(text, count=1, **more):
-        return {"host": "h", "service": "s", "warning": False, "count": count, "last": f"{count}", "first": count, "key": text, "text": text} | more
+        return {"host": "h", "service": "s", "warning": False, "count": count, "last": f"{count}", "first": count, "key": text, "text": text,
+                "was": 1, "now": 4} | more
 
     feeds = [item(f"app - ERROR - Feed shop{n}-{kind} scan health=failed cause={why} recovered=False", n + 1)
              for n, (kind, why) in enumerate([("tv", "Timeout"), ("pc", "Timeout"), ("tv", "BadPage")] * 3)]
@@ -118,7 +125,15 @@ def test_alike():
     codes = prod.alike([item(f"Feed shop{n} could not be read: HTTPError HTTP {code}") for n, code in enumerate((403, 503))])
     check("both HTTP error codes are shown", "{403, 503}" in codes[0]["text"], codes)
     check("and every error in it", len(groups[0]["keys"]) == 9 and groups[0]["first"] == 1)
-    check("a long list is cut", "3 more}" in groups[0]["text"], groups[0]["text"])
+    many = prod.alike([item(f"the scan of one shop failed because of cause{chr(65 + n)} today") for n in range(prod.LISTED + 5)])
+    check("no word is left out", len(many) == 2 and all(f"cause{chr(65 + n)}" in many[0]["text"] + many[1]["text"] for n in range(prod.LISTED + 5)), many)
+    check("rates add up", groups[0]["was"] == 9 and groups[0]["now"] == 36)
+    check("the largest group comes first", prod.alike([item("one big thing went wrong", 30), *feeds])[0]["count"] == 45)
+    check("a line without a time does not hide the time", prod.alike([feeds[0], feeds[1] | {"last": "?"}])[0]["last"] == "1")
+    check("dashes are not words", len(prod.alike([item("app - ERROR - boom"), item("app - ERROR - crash")])) == 2)
+    started = time.monotonic()
+    prod.alike([item(f"{chr(97 + n % 26)}{chr(97 + n // 26 % 26)}{chr(97 + n // 676)} " * 9) for n in range(8000)])
+    check("many different errors are grouped quickly", time.monotonic() - started < 10)
     check("short or different messages stay apart", len(prod.alike([item("disk failed"), item("login failed"), item("payment of order was refused by the bank"),
                                                                      item("payment of nobody could ever reach our bank")])) == 4)
     check("so do other services and levels", len(prod.alike([feeds[0], feeds[1] | {"service": "t"}, feeds[2] | {"warning": True}])) == 3)
@@ -283,6 +298,11 @@ def test_server(root):
     check("a 5xx answer in an INFO line is found", "503" in new, new)
     check("an error at the end of a long line is found", "éééé" in new, new)
     check("a last line without a line end is found", "no line end" in new, new)
+    feeds = "".join(f"2026-01-01T10:00:00Z ERROR scan of shop{chr(97 + n)} went wrong because of a timeout\n" for n in range(25))
+    container("shop-web", feeds, restarts=2)
+    new = section(call("check")[1], "New errors")
+    check("similar errors share a line and none is left out", "New errors in the logs: 2" in "New errors" + new and all(f"shop{chr(97 + n)}" in new for n in range(25)), new)
+    check("and all are known afterwards", "none" in section(call("check")[1], "New errors"))
     many = "".join(f"2026-01-01T10:00:00Z ERROR {a}{b} exploded\n" for a in "abcdefgh" for b in "qrstuvwx")
     container("shop-web", many, restarts=2)
     first = call("check", "--since", "2d")[1]
