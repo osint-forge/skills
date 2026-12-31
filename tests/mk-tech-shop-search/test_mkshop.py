@@ -138,13 +138,19 @@ order = [(bool(r.get("accessory")), r["price_mkd"]) for r in d["results"]]
 check("accessories come after the products, each by price",
       d["accessories_last"] == 2 and order == sorted(order) and order[-1] == (True, 390), order)
 rc, out, err, dt = run(["search", "galaxy a56", *A56_ALT])
-check("the footer says that accessories are last", "2 accessories listed last" in out, out[-300:])
-rc, d, err, dt = js(["search", "футрола galaxy a56", *A56_ALT])
-check("a query for an accessory keeps the order by price",
-      d["accessories_last"] == 0 and [r["price_mkd"] for r in d["results"]] == sorted(r["price_mkd"] for r in d["results"]),
-      [(r["title"], r["price_mkd"]) for r in d["results"]])
+check("the footer says that accessories are last", "accessories listed last: 2" in out, out[-300:])
+rc, d, err, dt = js(["search", "galaxy a56", "--q", "футрола galaxy a56", *A56_ALT])
+ids = [r["id"] for r in d["results"]]
+check("an accessory the query asked for keeps its place by price",
+      d["accessories_last"] == 1 and len(ids) > 2 and ids[0] == "acc0" and ids[-1] == "acc1", ids)
 rc, d, err, dt = js(["search", "galaxy a56", "--sort", "title", *A56_ALT])
-check("another sort order is left alone", d["accessories_last"] == 0 and rc == 0, d["accessories_last"])
+check("another sort order is left alone", d["accessories_last"] == 0 and d["results"][0]["id"] == "acc0",
+      [r["title"] for r in d["results"]])
+sys.path.insert(0, os.path.dirname(M))
+import mkshop  # noqa: E402
+late = {"store": "setec", "found_by": ["galaxy a56"], "accessory": "futrola", "title": "Футрола за Galaxy A56"}
+check("accessories of a shop that timed out are found too",
+      mkshop.relevance_counts([late], {"setec": {"status": "timeout"}}) == {id(late)})
 
 # --- categories / list / facets
 rc, d, err, dt = js(["categories", "--grep", "телефон|phone"], {"FAKE_BLOCK": "setra"})

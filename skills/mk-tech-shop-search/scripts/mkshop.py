@@ -2615,9 +2615,7 @@ def relevance_counts(records, statuses):
     unasked = set()
     counts = {k: [0, 0, 0] for k, st in statuses.items() if st["status"] in ("ok", "partial")}
     for r in records:
-        c = counts.get(r.get("store"))
-        if c is None:
-            continue
+        c = counts.get(r.get("store"), [0, 0, 0])  # a shop that timed out has records too, but no counts
         qs = r.get("found_by") or []
         c[0] += 1
         c[1] += _passes_strict(r, qs)
@@ -2746,7 +2744,7 @@ def _emit_listing(env, a, kept, statuses, noun):
         if wrote:
             print(f"wrote {len(kept)} {noun} to {', '.join(wrote)}")
         last = env.get("accessories_last")
-        print(footer_line(statuses, len(kept), noun) + (f"; {last} accessories listed last" if last else "")
+        print(footer_line(statuses, len(kept), noun) + (f"; accessories listed last: {last}" if last else "")
               + _dropped_note(env.get("dropped")))
     sys.stdout.flush()
     with _print_lock:
