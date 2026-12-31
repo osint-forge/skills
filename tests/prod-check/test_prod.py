@@ -91,14 +91,17 @@ def test_text():
     check("a counter of zero is not", not prod.is_error("startup loadFailedCount=0.0 ms=3") and prod.is_error("startup loadFailedCount=0.5"))
     check("words after null are read", all(map(prod.is_error, ("error=nil pointer dereference", "error=none of the servers answered", "failed=0/3 disks", "TypeError: null is not an object",
                                                              "TypeError: 0 is not a function", "Exception: null")))
-          and not any(map(prod.is_error, ("error=null id=5", "lastError=none, id 5", "x error=false"))))
+          and not any(map(prod.is_error, ("error=null id=5", "lastError=none, id 5", "x error=false", "errors: 0.0"))))
     check("a real error next to '0 failed' stays", prod.is_error("0 failed, then a fatal crash"))
     same = [prod.fingerprint("a", f"Order {n} failed after {n}ms id 5f3a{n}bcd99") for n in (17, 42)]
     check("numbers and ids do not make an error new", same[0] == same[1])
+    check("another HTTP error code does", prod.fingerprint("a", "Feed x HTTPError HTTP 403") != prod.fingerprint("a", "Feed x HTTPError HTTP 503"))
     check("also in an access log", prod.fingerprint("a", 'GET / HTTP/1.1" 502 x') != prod.fingerprint("a", 'GET / HTTP/1.1" 504 x')
           and prod.fingerprint("a", "statusCode=502 x") != prod.fingerprint("a", "statusCode=503 x")
           and len(prod.group("a", ['{"msg":"proxy","status":502}', '{"msg":"proxy","status":503}'], [])[0]) == 2)
-    check("another HTTP error code does", prod.fingerprint("a", "Feed x HTTPError HTTP 403") != prod.fingerprint("a", "Feed x HTTPError HTTP 503"))
+    check("other status keys count too", len(prod.group("a", ['{"level":50,"msg":"x","statusCode":502}', '{"level":50,"msg":"x","statusCode":503}',
+                                                               '{"level":50,"msg":"503","status":503}'], [])[0]) == 3)
+    check("counters are not HTTP codes", prod.fingerprint("a", "batch failed errorCount=502") == prod.fingerprint("a", "batch failed errorCount=503"))
     check("another service is another error", prod.fingerprint("b", "x") != prod.fingerprint("a", "x"))
     check("a JSON line is reduced to its message",
           prod.message('{"level":50,"time":1,"msg":"no reply","err":{"message":"ETIMEDOUT","stack":"s"}}') == "no reply: ETIMEDOUT")
@@ -127,6 +130,12 @@ def test_alike():
     check("and every error in it", len(groups[0]["keys"]) == 9 and groups[0]["first"] == 1)
     many = prod.alike([item(f"the scan of one shop failed because of cause{chr(65 + n)} today") for n in range(prod.LISTED + 5)])
     check("no word is left out", len(many) == 2 and all(f"cause{chr(65 + n)}" in many[0]["text"] + many[1]["text"] for n in range(prod.LISTED + 5)), many)
+    numbered = prod.alike([item("ERROR Feed shop1 failed with Timeout"), item("ERROR Feed shop2 failed with BadPage after")
+                           | {"text": "ERROR Feed shop2 failed with BadPage"}, item("ERROR Feed shop3 failed with Refused")])
+    check("numbered names are listed", len(numbered) == 1 and "{shop1, shop2, shop3}" in numbered[0]["text"], numbered)
+    fill = [item(f"{chr(97 + n % 26) * 3}{chr(97 + n // 26) * 3} " * 10) for n in range(60)]
+    other = [feed | {"host": "h2"} for feed in feeds]
+    check("a noisy server does not stop grouping for another", len(prod.alike(fill + other)) == 61)
     check("rates add up", groups[0]["was"] == 9 and groups[0]["now"] == 36)
     check("the largest group comes first", prod.alike([item("one big thing went wrong", 30), *feeds])[0]["count"] == 45)
     check("a line without a time does not hide the time", prod.alike([feeds[0], feeds[1] | {"last": "?"}])[0]["last"] == "1")

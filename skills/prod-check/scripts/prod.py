@@ -279,7 +279,7 @@ QUIET = ("trace", "debug", "info", "notice", "log", "dbg", "inf", "10", "20", "3
 WARNING = ("warn", "warning", "wrn", "40")
 NOT_ERRORS = re.compile(  # "0 errors", "errors: 0", errorCount=0 and "error":null, but not "TypeError: null is not an object"
     r"""\b(?:0|no|without) (?:\w+ )?(?:errors?|failures?|failed|exceptions?)\b"""
-    r"""|\b(?:errors|failures|failed|exceptions)\s*:\s*0(?![\w./])"""
+    r"""|\b(?:errors|failures|failed|exceptions)\s*:\s*0(?:\.0+)?(?![\w./])"""
     r"""|\b(?:err|\w*(?:error|fail|exception)\w*)(?:["']\s*:|["']?\s*=)\s*(?:0(?:\.0+)?(?![\w./])|\[\]|""|''"""
     r"""|(?:null|none|<?nil>?|false)(?=\W*$|["'\s]*[,;)}\]]|\s+[\w.-]+=))""", re.I)
 SECRETS = [
@@ -308,12 +308,13 @@ def message(line: str) -> str:
     except (ValueError, RecursionError):
         return line
     parts = []
-    for key in ("msg", "message", "event", "error", "err", "exception", "status"):
+    for key in ("msg", "message", "event", "error", "err", "exception", "status", "statusCode", "status_code", "httpStatus"):
         value = data.get(key)
         if isinstance(value, dict):
             value = value.get("message") or value.get("msg") or value.get("type")
-        if value and str(value) not in parts:
-            parts.append(f"status {value}" if key == "status" else str(value))
+        part = f"status {value}" if "status" in key.lower() else str(value)
+        if value and part not in parts:
+            parts.append(part)
     if isinstance(request := data.get("request"), dict):
         parts.append(" ".join(str(request[k]) for k in ("method", "host", "uri") if request.get(k)).split("?")[0])
     return ": ".join(parts) or line
@@ -339,7 +340,7 @@ def is_error(line: str) -> bool:
 
 def without_numbers(text: str) -> str:
     """Numbers and ids change from line to line. An HTTP error code stays: 403 and 503 are different problems."""
-    text = re.sub(r"\b(\w*(?:http|status|code|error)\w*(?:/[\d.]+)?\W{1,3})([45]\d\d)\b",
+    text = re.sub(r"\b((?:\w*(?:http|status)\w*(?:/[\d.]+)?|code|error)\W{1,3})([45]\d\d)\b",
                   lambda m: m[1] + m[2].translate(str.maketrans("0123456789", "ghijklmnop")), text, flags=re.I)
     text = re.sub(r"\b(?=[a-f-]*\d)[0-9a-f-]{8,}\b", "#", text, flags=re.I)
     return re.sub(r"[0-9]+", "#", text)
@@ -378,18 +379,21 @@ def alike(items: list[dict]) -> list[dict]:
     """Puts errors of one service that differ in a few words on one line, with those words listed: one failing shop with
     twelve feeds is one problem. Each item still counts as its own error in what is remembered."""
     groups: list[dict] = []
+    buckets: dict[tuple, list[dict]] = {}
     for item in items:
         words = item["text"].split(" ")
         shape = without_numbers(item["text"]).split(" ")
-        for group in groups[:SHOWN_NEW]:  # the rest does not fit in the report anyway
-            if (group["host"], group["service"], group["warning"], len(group["shape"])) != (
-                    item["host"], item["service"], item["warning"], len(shape)):
-                continue
-            differ = {n for n, word in enumerate(shape) if word != group["shape"][n]} | group["varies"].keys()
-            full = any(len(seen) == LISTED and words[n] not in seen for n, seen in group["varies"].items())
+        bucket = buckets.setdefault((item["host"], item["service"], item["warning"], len(shape)), [])
+        for group in bucket[:SHOWN_NEW]:  # more would not fit in the report anyway
+            differ = {n for n, word in enumerate(shape) if word != group["shape"][n]} | group["varies"]
+            # Names such as shop1 and shop2 count as the same word above, but are listed too.
+            listed = differ | group["listed"].keys() | {n for n, word in enumerate(shape) if words[n] != group["first_words"][n]
+                                                        and re.search(r"[^\W\d_]", word)}
+            full = any(len(seen) == LISTED and words[n] not in seen for n, seen in group["listed"].items())
             if len(differ) <= min(3, sum(bool(re.search(r"\w", word)) for word in shape) // 4) and not full:  # every word is shown: a rare one may matter most
-                for n in differ:
-                    seen = group["varies"].setdefault(n, {group["words"][n]: group["count"]})
+                group["varies"] |= differ
+                for n in listed:
+                    seen = group["listed"].setdefault(n, {group["first_words"][n]: group["count"]})
                     seen[words[n]] = seen.get(words[n], 0) + item["count"]
                 group["count"] += item["count"]
                 group["was"] += item["was"]
@@ -399,11 +403,13 @@ def alike(items: list[dict]) -> list[dict]:
                 group["keys"].append(item["key"])
                 break
         else:
-            groups.append(item | {"words": words, "shape": shape, "varies": {}, "keys": [item["key"]]})
+            groups.append(item | {"first_words": words, "shape": shape, "varies": set(), "listed": {}, "keys": [item["key"]]})
+            bucket.append(groups[-1])
     for group in groups:
-        for n, seen in group["varies"].items():
-            group["words"][n] = "{" + ", ".join(sorted(seen, key=lambda word: -seen[word])) + "}"
-        group["text"] = " ".join(group["words"])
+        words = list(group["first_words"])
+        for n, seen in group["listed"].items():
+            words[n] = "{" + ", ".join(sorted(seen, key=lambda word: -seen[word])) + "}"
+        group["text"] = " ".join(words)
     return sorted(groups, key=lambda group: (group["warning"], -group["count"]))
 
 
