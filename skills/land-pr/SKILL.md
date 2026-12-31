@@ -24,9 +24,10 @@ It does not allow force-pushing, replying to or resolving review comments, mergi
 a failed check, a conflict or requested changes, landing other PRs, or changing
 production by hand. Rules from the user or the repository win when they are stricter.
 
-When the user only agreed to a merge you proposed, for example with "sure", they agreed to
-the commit you told them about. If that commit is already reviewed, go straight to step 4.
-If it now needs fixes that change behavior, ask before merging the result.
+When the user asked only for the merge ("merge it", or "sure" when you proposed it), they
+agreed to the commit they know about. Still do step 1, and skip steps 2 and 3 only when that
+commit was already reviewed at the depth it needs. If it needs a fix, or the PR has moved to
+another commit, say so and ask before you push or merge anything else.
 
 When something here says to ask, give the PR link, what blocks it and your
 recommendation, then wait. An earlier "sure" about something else is not an answer.

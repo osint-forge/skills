@@ -292,13 +292,23 @@ def test_project(root):
     check("worktrees without a remote share a memory", keys[0] == keys[1] and keys[0].startswith("_app--"), keys)
 
     os.chdir(repo)
-    check("a clean worktree is not listed", not any("linked" in line for line in facts.other_worktrees()), facts.other_worktrees())
+    check("a clean worktree is not listed", not any("linked" in line for line in facts.other_worktrees([])), facts.other_worktrees([]))
     (linked / "a b.txt").write_text("x", encoding="utf-8")
-    lines = facts.other_worktrees()
+    lines = facts.other_worktrees([])
     check("unfinished work in another worktree is listed with its age",
           len(lines) == 1 and "linked (same): 1 uncommitted file(s), last change 0 min ago" in lines[0], lines)
+    git(linked, "rm", "-q", "a.txt")
+    (linked / "a b.txt").unlink()
+    lines = facts.other_worktrees([])
+    check("a worktree with only deleted files is listed", len(lines) == 1 and "last change unknown" in lines[0], lines)
+    (linked / ".git").rename(linked / "moved")
+    (linked / ".git").write_text("gitdir: missing", encoding="utf-8")
+    missed = []
+    check("a worktree git cannot read is reported", facts.other_worktrees(missed) == [] and "linked" in "".join(missed), missed)
+    (linked / ".git").unlink()
+    (linked / "moved").rename(linked / ".git")
     os.chdir(linked)
-    check("the current worktree is not another one", not any("linked" in line for line in facts.other_worktrees()), facts.other_worktrees())
+    check("the current worktree is not another one", not any("linked" in line for line in facts.other_worktrees([])), facts.other_worktrees([]))
 
     saved, facts.gh = facts.gh, lambda *args: None if args[0] == "workflow" else [] if args[0] == "run" else ANSWERS[args[:2]]
     check("a project without workflows has no failing CI", facts.ci("o/r", []) == [])
