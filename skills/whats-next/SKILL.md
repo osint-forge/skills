@@ -45,7 +45,8 @@ Take the first of these that has something real:
 4. An improvement with a clear benefit to someone you can name.
 
 Skip chores that solve themselves (a bot's update that will merge on its own), work that
-belongs to someone else, and anything under "Already decided with the user", unless the
+belongs to someone else, work another agent is on (a worktree changed in the last hours, a PR
+someone is pushing to: name it in one line and recommend something else), and anything under "Already decided with the user", unless the
 facts behind the decision changed; then say what changed.
 
 ## 3. Check before you say it

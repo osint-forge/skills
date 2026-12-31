@@ -291,6 +291,35 @@ def test_project(root):
         keys.append(facts.project_key(folder, ""))
     check("worktrees without a remote share a memory", keys[0] == keys[1] and keys[0].startswith("_app--"), keys)
 
+    os.chdir(repo)
+    check("a clean worktree is not listed", not any("linked" in line for line in facts.other_worktrees([])), facts.other_worktrees([]))
+    (linked / "a b.txt").write_text("x", encoding="utf-8")
+    lines = facts.other_worktrees([])
+    check("unfinished work in another worktree is listed with its age",
+          len(lines) == 1 and "linked (same): 1 uncommitted file(s), last change 0 min ago" in lines[0], lines)
+    git(linked, "rm", "-q", "a.txt")
+    (linked / "a b.txt").unlink()
+    lines = facts.other_worktrees([])
+    check("a worktree with only deleted files is listed", len(lines) == 1 and "last change unknown" in lines[0], lines)
+    (linked / ".git").rename(linked / "moved")
+    (linked / ".git").write_text("gitdir: missing", encoding="utf-8")
+    missed = []
+    check("a worktree git cannot read is reported", facts.other_worktrees(missed) == [] and "linked" in "".join(missed), missed)
+    (linked / ".git").unlink()
+    missed = []
+    check("a worktree that is gone is left out", facts.other_worktrees(missed) == [] and not missed, missed)
+    (linked / "moved").rename(linked / ".git")
+    os.chdir(linked)
+    check("the current worktree is not another one", not any("linked" in line for line in facts.other_worktrees([])), facts.other_worktrees([]))
+    os.chdir(repo)
+    (linked / ".council-inputs-1").mkdir()
+    (linked / ".council-inputs-1" / "diff.patch").write_text("x", encoding="utf-8")
+    check("a copy made for a council review is not someone's work", facts.other_worktrees([]) == [])
+
+    saved, facts.gh = facts.gh, lambda *args: None if args[0] == "workflow" else {("repo", "view"): ANSWERS["repo", "view"]}[args[:2]]
+    check("a project without workflows has no failing CI", facts.ci("o/r", []) == [])
+    facts.gh = saved
+
     broken = root / "broken"
     (broken / ".git").mkdir(parents=True)
     os.chdir(broken)
