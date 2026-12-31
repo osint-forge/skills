@@ -17,6 +17,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -72,6 +73,9 @@ def test_text():
     check("an INFO line is not", not prod.is_error("2026-01-01 - app - INFO - 3 failed"))
     check("a JSON info line is not", not prod.is_error('{"level":"info","msg":"failed over"}'))
     check("pino's numeric levels work", prod.is_error('{"level":50,"msg":"x"}') and not prod.is_error('{"level":30,"msg":"error page"}'))
+    check("an error that quotes a quiet level stays", prod.is_error('level=error msg="sent level=info, then failed"')
+          and prod.is_error('ERROR request failed: {"level":"info"}') and prod.is_error('{"level":"error","msg":"x","up":{"level":"info"}}'))
+    check("ERR alone is an error", prod.is_error("ERR disk full"))
     check("the level field counts more than the message", prod.is_error('{"msg":"redis INFO failed","level":"error"}'))
     check("short and bracketed levels work", not prod.is_error("INF probe failed") and prod.is_error("ERR probe failed")
           and not prod.is_error("Jan 1 [notice] failed=2"))
@@ -191,7 +195,8 @@ def test_server(root):
             (fake / f"{name}.log").write_text(log, encoding="utf-8", newline="\n")
 
     def error(text, times=1):
-        return "".join(f"2026-01-01T10:00:0{n % 10}.123456789Z ERROR {text} {n}\n" for n in range(times))
+        stamp = (datetime.now(timezone.utc) + timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S")
+        return "".join(f"{stamp}.123456789Z ERROR {text} {n}\n" for n in range(times))
 
     code, out = call("check")
     check("without a note, check asks for one", code == 3 and "Save one as" in out, out)
@@ -213,6 +218,7 @@ def test_server(root):
     check("errors of a systemd unit are found", "job.service: 1x" in new and "import broke" in new, out)
     check("other projects are left alone", "other-app" not in out and "not ours" not in out, out)
     check("the missing commit is named", "1 commit(s) behind" in out and "fix the import" in out, out)
+    check("an image without a commit is named", "live version of shop-db" in section(out, "Not checked"), out)
     check("other places are handed to the agent", "the import" in section(out, "Check these yourself"), out)
     stored = path.with_suffix(".state.json").read_text(encoding="utf-8")
     check("no log text is stored", "payment" not in stored and "broke" not in stored, stored)
@@ -232,17 +238,23 @@ def test_server(root):
     _, out = call("check")
     check("old restarts are not reported again", "restarted" not in out, out)
 
+    rate = json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))["errors"]
+    time.sleep(2.2)
+    _, out = call("check")
+    check("the same lines read twice are not more frequent", "none" in section(out, "Errors that became more"), out)
+    check("and keep their rate", rate.keys() == json.loads(path.with_suffix(".state.json").read_text(encoding="utf-8"))["errors"].keys())
+    container("shop-web", error("insufficient permissions, upload failed"), restarts=2)
+    check("an application without permissions is not an unreadable log", "upload failed" in section(call("check")[1], "New errors"))
     container("shop-web", '2026-01-01T10:00:00Z - INFO - {"status":503,"msg":"proxy"}\n'
-              + '2026-01-01T10:00:00Z {"msg":"' + "x" * 5000 + '","error":"late"}\n2026-01-01T10:00:00Z ERROR no line end', restarts=2)
+              + '2026-01-01T10:00:00Z {"msg":"' + "é" * prod.MAX_WIDTH + '","error":"late"}\n2026-01-01T10:00:00Z ERROR no line end', restarts=2)
     new = section(call("check")[1], "New errors")
     check("a 5xx answer in an INFO line is found", "503" in new, new)
-    check("an error at the end of a long line is found", "xxxx" in new, new)
+    check("an error at the end of a long line is found", "éééé" in new, new)
     check("a last line without a line end is found", "no line end" in new, new)
     many = "".join(f"2026-01-01T10:00:00Z ERROR {a}{b} exploded\n" for a in "abcdefgh" for b in "qrstuvwx")
     container("shop-web", many, restarts=2)
-    before = checked()
-    first = call("check")[1]
-    check("and the time they come from is read again", checked() == before)
+    first = call("check", "--since", "2d")[1]
+    check("and the time they come from is read again", time.time() - checked() > 47 * 3600)
     second = call("check")[1]
     check("errors that did not fit are still new next time", "and 14 more kinds" in first and "New errors in the logs: 14" in second, second)
     container("shop-web", error("payment failed", 40), restarts=2)
@@ -281,7 +293,7 @@ def test_server(root):
     check("a project without containers is broken", "no container of the Compose project shop" in section(out, "Broken now"), out)
     noise = '2026-01-01T10:00:00Z {"level":30,"msg":"failed"}\n2026-01-01T10:00:00Z level=info msg="failed"\n2026-01-01T10:00:00Z x - INFO - failed\n'
     (fake / "ps").write_text("shop-web shop\nshop-db shop\n", encoding="utf-8", newline="\n")
-    container("shop-web", r'2026-01-01T10:00:00Z level=error msg="C:\new INFO x"' + "\n" + noise * (prod.MAX_LINES // 2), restarts=2)
+    container("shop-web", r'2026-01-01T10:00:00Z level=error msg="C:\new INFO x"' + "\n" + noise * 2000, restarts=2)
     _, out = call("check")
     check("INFO lines do not push errors out", r"C:\new INFO x" in section(out, "New errors") and "only the newest" not in out, out)
     text = path.read_text(encoding="utf-8")
@@ -289,6 +301,12 @@ def test_server(root):
     _, out = call("check")
     check("a service taken out of the note is not missing", "none" in section(out, "Broken now"), out)
     path.write_text(text, encoding="utf-8")
+    state = path.with_suffix(".state.json")
+    state.write_text('{"servers": {"local": null}, "errors": {}}', encoding="utf-8")
+    check("a memory of the wrong shape is replaced", "is damaged" in call("check")[1])
+    container("shop-db", "", status="exited", policy="no")
+    check("a stopped container without an error is left to the agent", "shop-db stopped" in section(call("check")[1], "Not checked"))
+    container("shop-db", "")
     code, out = call("look", "local")
     check("look lists the containers and disks", code == 0 and "shop-web" in out and "%" in section(out, "Disks"), out)
     (fake / "nodocker").touch()

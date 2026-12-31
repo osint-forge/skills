@@ -16,6 +16,7 @@ Nothing is changed on a server. What cannot be read is listed under "Not checked
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
 import http.client
 import json
@@ -35,11 +36,12 @@ from pathlib import Path
 
 HOUR, DAY = 3600, 86400
 FIRST, LONGEST, SHORTEST = DAY, 7 * DAY, HOUR  # seconds of logs: first check, most, least
-MAX_LINES = 3000  # suspicious log lines read per service
-MAX_WIDTH = 4000  # characters of one
+MAX_LINES = 20000  # suspicious log lines read per service
+MAX_WIDTH = 20000  # bytes of one
 SHOWN, SHOWN_NEW = 12, 50  # kinds of errors listed: known ones, and new or worse ones
 DISK_FULL = 85  # percent
 SSH_TIMEOUT = 150  # seconds for everything on one server
+OVERLAP = SSH_TIMEOUT + 30  # seconds read twice, since the server counts back from when it is reached
 FORGET = 60 * DAY  # an error not seen for so long is new again
 
 TEMPLATE = """\
@@ -82,7 +84,7 @@ def run(*cmd: str, data: bytes | None = None, timeout: int = 25) -> str:
     except OSError as error:
         raise Unavailable(type(error).__name__) from error
     if done.returncode:
-        raise Unavailable(plain(done.stderr.decode("utf-8", "replace"))[:200] or f"{cmd[0]} exit {done.returncode}")
+        raise Unavailable(masked(done.stderr.decode("utf-8", "replace"))[:200] or f"{cmd[0]} exit {done.returncode}")
     return done.stdout.decode("utf-8", "replace")
 
 
@@ -109,7 +111,7 @@ def clock(stamp: float) -> str:
 def project() -> tuple[str, str]:
     """Name for people and file name: the same for every clone and worktree of a repository."""
     try:
-        home = Path(run("git", "rev-parse", "--path-format=absolute", "--git-common-dir").strip()).resolve()
+        home = Path(run("git", "rev-parse", "--git-common-dir").strip()).resolve()
     except Unavailable as error:
         here = Path.cwd().resolve()
         if any((folder / ".git").exists() for folder in (here, *here.parents)):
@@ -191,7 +193,12 @@ def read_note(path: Path) -> dict:
 def read_state(path: Path) -> dict:
     try:
         state = json.loads(path.read_text(encoding="utf-8"))
-        return {"servers": dict(state["servers"]), "errors": dict(state["errors"])}
+        for server in state["servers"].values():
+            if not isinstance(server["checked"], int | float | None) or any({"restarts", "project"} - set(s) for s in server["services"].values()):
+                raise ValueError
+        for error in state["errors"].values():
+            float(error["first"]), float(error["last"]), float(error["rate"])
+        return {"servers": state["servers"], "errors": state["errors"]}
     except FileNotFoundError:
         return {"servers": {}, "errors": {}}
 
@@ -204,34 +211,27 @@ def write_state(path: Path, state: dict) -> None:
 
 # ------------------------------------------------------------------- on the server
 
-SUSPICIOUS = (r'error|exception|fatal|panic|critical|fail|unhandled|traceback|out of memory|segmentation fault|timed out|connection refused|"level": ?[56]0'
+SUSPICIOUS = (r'error|exception|fatal|panic|critical|fail|unhandled|traceback|out of memory|segmentation fault|timed out|connection refused|"level": ?[56]0|(^|[] |[])(err|ftl)[] |:]'
               r'|HTTP/[0-9.]+" 5[0-9][0-9]|"status": ?5[0-9][0-9]')
-NO_ACCESS = "not seeing messages|insufficient permissions"  # how journalctl says it, unless it runs with -q
+# How journalctl says it, unless it runs with -q. Log lines start with a time, so none looks like this.
+NO_ACCESS = "^Hint: You are currently not seeing messages|^No journal files were opened due to insufficient permissions"
 INSPECT = ('{"status":{{json .State.Status}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},'
            '"restarts":{{.RestartCount}},"started":{{json .State.StartedAt}},"created":{{json .Created}},"exit":{{.State.ExitCode}},'
            '"oom":{{.State.OOMKilled}},"policy":{{json .HostConfig.RestartPolicy.Name}},'
            '"revision":{{if .Config.Labels}}{{json (index .Config.Labels "org.opencontainers.image.revision")}}{{else}}""{{end}},'
            '"project":{{if .Config.Labels}}{{json (index .Config.Labels "com.docker.compose.project")}}{{else}}""{{end}}}')
 
-# Busy services write thousands of INFO lines that mention an error. They are dropped on the server, or they would use up
-# MAX_LINES; only when the level is beyond doubt, since is_error looks again.
-DROP_INFO = r"""awk '{ start = substr($0, 1, 90) }
-/HTTP\/[0-9.]+" 5[0-9][0-9]|"status": ?5[0-9][0-9]/ { print; next }
-/"(level|lvl|severity)": ?"?(info|debug|trace|INFO|DEBUG|TRACE|10|20|30)[",}]/ { next }
-/(^| )level=(info|debug|trace) / { next }
-start ~ /^[^"]*[ [|](INFO|DEBUG|TRACE)[] :|]/ && start !~ /[Ee]rr|ERR|[Ww]arn|WARN|[Pp]anic|PANIC|[Ff]atal|FATAL|[Cc]rit|CRIT/ { next }
-{ print }'"""
-
 
 def script(server: dict, seconds: int, mark: str) -> str:
     """POSIX sh for one server. It only lists, inspects and reads logs. The names in it were checked by read_note."""
     # The status of the log command travels in the stream, since a pipe hides it. The log may end without a line end.
+    # Which of these lines are errors is decided here, in group(): a second filter on the server would lose some.
     log = (f"""2>&1 </dev/null; printf '\\n%s\\n' "{mark} read $?"; }} | tr -d '\\000' | grep -iE '^{mark}|{NO_ACCESS}|{SUSPICIOUS}' """
-           f"| {DROP_INFO} | cut -c1-{MAX_WIDTH} | tail -n {MAX_LINES + 1}")
+           f"| cut -c1-{MAX_WIDTH} | tail -n {MAX_LINES + 1}")
     # printf, since echo changes backslashes in some shells.
     say = f"printf '%s\\n' \"{mark}"
     parts = ['PATH="$PATH:/usr/local/bin:/opt/homebrew/bin:/snap/bin"; LC_ALL=C; export PATH LC_ALL',
-             f"since=$(( $(date +%s) - {seconds} ))"]
+             f"since=$(( $(date +%s) - {seconds + OVERLAP} ))"]
     parts += [f"{say} disk $(df -P '{disk}' 2>&1 | tail -n 1)\"" for disk in server["disks"]]
     if server["compose"] or server["containers"]:
         parts.append(f"""
@@ -259,7 +259,8 @@ fi""")
 def on_server(host: str, text: str) -> str:
     if host == "local":
         return run("sh", "-s", data=text.encode(), timeout=SSH_TIMEOUT)
-    options = ("BatchMode=yes", "ConnectTimeout=10", "ClearAllForwardings=yes", "ForwardAgent=no", "RemoteCommand=none", "LogLevel=ERROR")
+    options = ("BatchMode=yes", "ConnectTimeout=10", "ClearAllForwardings=yes", "ForwardAgent=no", "RemoteCommand=none", "LogLevel=ERROR",
+               "Compression=yes")
     return run("ssh", "-T", *(part for option in options for part in ("-o", option)), host, "sh", "-s", data=text.encode(),
                timeout=SSH_TIMEOUT)
 
@@ -267,10 +268,10 @@ def on_server(host: str, text: str) -> str:
 # --------------------------------------------------------------------------- logs
 
 STAMP = re.compile(r"^\d{4}-\d\d-\d\d[T ][\d:.,]+(?:Z|[+-]\d\d:?\d\d)?[ -]+")
-LEVELS = (  # a field that says so counts more than a word in the message
-    re.compile(r"""["']?\b(?:level|lvl|severity)["']?\s*[=:]\s*["']?(\w+)"""),
-    re.compile(r"""(?:^|[\s\[|(])(TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|CRITICAL|FATAL|DBG|INF|WRN|ERR|FTL)(?=[\]\s:|)])|\[(trace|debug|info|notice|warn|warning|error|crit)\]"""),
-)
+LEVEL = re.compile(
+    r"""["']?\b(?:level|lvl|severity)["']?\s*[=:]\s*["']?(\w+)"""
+    r"""|(?:^|[\s\[|(])(TRACE|DEBUG|INFO|NOTICE|WARN|WARNING|ERROR|CRITICAL|FATAL|DBG|INF|WRN|ERR|FTL)(?=[\]\s:|)])"""
+    r"""|\[(trace|debug|info|notice|warn|warning|error|crit)\]""")
 QUIET = ("trace", "debug", "info", "notice", "log", "dbg", "inf", "10", "20", "30")
 WARNING = ("warn", "warning", "wrn", "40")
 NOT_ERRORS = re.compile(r"""\b(?:0|no|without) (?:\w+ )?(?:errors?|failures?|failed|exceptions?)\b|\b(?:errors?|fail(?:ed|ures?)|exceptions?)["']?\s*[=:]\s*(?:0\b|null|none|false|\[\]|""|'')""", re.I)
@@ -312,8 +313,13 @@ def message(line: str) -> str:
 
 
 def level_of(line: str) -> str:
-    level = LEVELS[0].search(line) or LEVELS[1].search(line)
-    return next(filter(None, level.groups())).lower() if level else ""
+    """The level of a line, "" when it names none. Of several, one that is not quiet wins: noise is better than a lost error."""
+    if line.startswith("{"):
+        with contextlib.suppress(ValueError):
+            data = json.loads(line)
+            return next((str(data[key]).lower() for key in ("level", "lvl", "severity") if key in data), "")
+    found = [next(filter(None, match.groups())).lower() for match in LEVEL.finditer(line)]
+    return next((level for level in found if level not in QUIET), found[0] if found else "")
 
 
 def is_error(line: str) -> bool:
@@ -330,8 +336,8 @@ def fingerprint(service: str, text: str) -> str:
     return hashlib.sha256(f"{service}\n{re.sub(r'[0-9]+', '#', text)[:200]}".encode()).hexdigest()[:16]
 
 
-def group(service: str, lines: list[str], ignored: list[str]) -> tuple[dict[str, dict], int, int]:
-    """Errors by fingerprint, and how many lines were left out: ignored by the user, and not errors."""
+def group(service: str, lines: list[str], ignored: list[str], checked: float = 0) -> tuple[dict[str, dict], int, int]:
+    """Errors by fingerprint (`fresh` counts those after the time `checked`), and how many lines were left out: ignored by the user, and not errors."""
     found: dict[str, dict] = {}
     skipped = quiet = 0
     for raw in lines:
@@ -339,7 +345,7 @@ def group(service: str, lines: list[str], ignored: list[str]) -> tuple[dict[str,
         line = plain(raw[stamp.end():] if stamp else raw)
         if re.match(r"at |File \"|raise ", line):
             continue  # a line of a stack trace
-        cut_off = len(raw) >= MAX_WIDTH and level_of(line) not in QUIET  # the telling part may be missing
+        cut_off = len(raw.encode()) >= MAX_WIDTH and level_of(line) not in QUIET  # the telling part may be missing
         if not is_error(line) and not cut_off:
             quiet += 1
             continue
@@ -347,7 +353,9 @@ def group(service: str, lines: list[str], ignored: list[str]) -> tuple[dict[str,
         if any(part in line.lower() or part in text.lower() for part in ignored):
             skipped += 1
         else:
-            item = found.setdefault(fingerprint(service, text), {"service": service, "count": 0, "warning": level_of(line) in WARNING})
+            item = found.setdefault(fingerprint(service, text), {"service": service, "count": 0, "fresh": 0, "warning": level_of(line) in WARNING})
+            ago = seconds_ago(stamp[0].strip(" -")) if stamp else None
+            item["fresh"] += ago is None or time.time() - ago > checked
             item |= {"count": item["count"] + 1, "text": text[:300], "last": stamp[0].strip()[:19] if stamp else "?"}
     return found, skipped, quiet
 
@@ -369,7 +377,7 @@ def container_problem(box: dict) -> str | None:
     if box["status"] == "created":
         return "was never started"
     if box["status"] == "exited" and box["exit"] == 0 and box["policy"] in ("no", "", "on-failure"):
-        return None  # a job that finished
+        return None  # a job that finished, or a service that was stopped: check_server says so
     return f"is {box['status']} (exit code {box['exit']}{', out of memory' if box['oom'] else ''})"
 
 
@@ -387,9 +395,9 @@ def check_server(server: dict, before: dict, since: int | None, ignored: list[st
     """Everything about one server. `before` is what the last check stored for it."""
     now, host = time.time(), server["host"]
     gap = now - before["checked"] if before.get("checked") else None
-    seconds = since or int(min(max(gap or FIRST, SHORTEST), LONGEST))
-    out: dict = {"host": host, "seconds": seconds, "broken": [], "missed": [], "fine": [], "errors": {}, "ignored": 0, "quiet": 0,
-                 "live": {}, "state": None}
+    seconds = since or int(min(max((gap or FIRST) + 1, SHORTEST), LONGEST))
+    out: dict = {"host": host, "seconds": seconds, "gap": gap or seconds, "broken": [], "missed": [], "fine": [], "errors": {}, "ignored": 0, "quiet": 0,
+                 "live": {}, "unlabelled": [], "state": None}
     if gap and gap > LONGEST and not since:
         out["missed"].append(f"{host}: logs from more than {span(LONGEST)} ago; the last check was {span(gap)} ago")
     mark = f"@{secrets.token_hex(8)}"  # a log line cannot imitate it
@@ -399,14 +407,13 @@ def check_server(server: dict, before: dict, since: int | None, ignored: list[st
         out["missed"].append(f"{host}: {error}")
         return out
     old, new = before.get("services", {}), {}
-    asked = [server["compose"], server["containers"], server["units"]]
     lines: list[str] = []
     service, complete, logs_read, projects = "", False, True, set()
     containers: set[str] = set()
     waiting = ""  # the service whose log has not ended yet
 
-    def restarted(name: str, count: int) -> None:
-        new[name] = {"restarts": count}
+    def restarted(name: str, count: int, name_project: str | None = None) -> None:
+        new[name] = {"restarts": count, "project": name_project}
         if (more := count - old.get(name, {}).get("restarts", count)) > 0:
             out["broken"].append(f"{host}: {name} restarted by itself {more} time(s) since the last check")
 
@@ -442,28 +449,31 @@ def check_server(server: dict, before: dict, since: int | None, ignored: list[st
                 box = json.loads(facts)
             except ValueError:
                 logs_read = False
-                new[service] = old.get(service, {"restarts": 0})
+                new[service] = old.get(service, {"restarts": 0, "project": None})
                 out["missed"].append(f"{host}: {service}: {plain(facts)[:160]}")
                 continue
             projects.add(box["project"] or "")
             if problem := container_problem(box):
                 out["broken"].append(f"{host}: {service} {problem}")
+            elif box["status"] == "exited":
+                out["missed"].append(f"{host}: {service} stopped without an error: right for a job, not for a service")
             else:
                 started = seconds_ago(box["started"])
-                out["fine"].append(f"{service} {'finished' if box['status'] == 'exited' else 'up ' + span(started or 0)}"
-                                   + (f" after {box['restarts']} restart(s)" if box["restarts"] else ""))
-            restarted(service, box["restarts"])
+                out["fine"].append(f"{service} up {span(started or 0)}" + (f" after {box['restarts']} restart(s)" if box["restarts"] else ""))
+            restarted(service, box["restarts"], box["project"] or "")
             created = seconds_ago(box["created"])
             if created is not None and created < seconds:
                 out["missed"].append(f"{host}: {service}: logs from before it was recreated {span(created)} ago")
             if re.fullmatch(r"[0-9a-f]{40}", box["revision"] or ""):
                 out["live"].setdefault(box["revision"], []).append(service)
+            else:
+                out["unlabelled"].append(service)
         elif kind == "unit":
             service, _, facts = rest.partition(" ")
             unit = dict(part.split("=", 1) for part in facts.split() if "=" in part)
             if not unit:
                 logs_read = False
-                new[service] = old.get(service, {"restarts": 0})
+                new[service] = old.get(service, {"restarts": 0, "project": None})
                 out["missed"].append(f"{host}: {service}: {plain(facts)[:160] or 'no answer from systemctl'}")
                 continue
             if problem := unit_problem(unit):
@@ -472,7 +482,7 @@ def check_server(server: dict, before: dict, since: int | None, ignored: list[st
                 out["fine"].append(f"{service} {unit['ActiveState']}")
             restarted(service, int(unit.get("NRestarts") or 0) if unit.get("NRestarts", "0").isdigit() else 0)
         elif kind == "read":
-            hint = any(re.search(NO_ACCESS, text) for text in lines)
+            hint = service in server["units"] and any(re.search(NO_ACCESS, text) for text in lines)
             if rest != "0" or hint:
                 logs_read = False
                 why = "this user may not read them" if hint else masked(lines[-1])[:160] if lines else f"exit {rest}"
@@ -480,7 +490,7 @@ def check_server(server: dict, before: dict, since: int | None, ignored: list[st
             else:
                 if len(lines) >= MAX_LINES:
                     out["missed"].append(f"{host}: logs of {service}: only the newest {MAX_LINES} suspicious lines were read")
-                found, skipped, quiet = group(service, lines, ignored)
+                found, skipped, quiet = group(service, lines, ignored, before.get("checked") or 0)
                 out["errors"] |= found
                 out["ignored"] += skipped
                 out["quiet"] += quiet
@@ -498,14 +508,15 @@ def check_server(server: dict, before: dict, since: int | None, ignored: list[st
             if not any(matches(name, pattern) for name in containers):
                 out["broken"].append(f"{host}: no container {pattern}")
         # Services that the user took out of the note are not missing.
-        for name in sorted(old.keys() - new.keys()) if before.get("asked") == asked else ():
-            if name not in server["containers"]:
+        for name in sorted(old.keys() - new.keys()):
+            if name not in server["containers"] and (any(matches(name, p) for p in server["containers"])
+                                                     or any(matches(old[name]["project"] or "", p) for p in server["compose"])):
                 out["broken"].append(f"{host}: {name} was there at the last check and is gone")
     else:
         new = old | new
     # A short look, or logs that could not be read, must not hide the time in between from the next check.
-    covered = logs_read and (gap is None or seconds >= gap - 60 or gap > LONGEST and since is None)
-    out["state"] = {"checked": now if covered else before.get("checked"), "services": new, "asked": asked}
+    covered = logs_read and (gap is None or seconds >= gap or gap > LONGEST and since is None)
+    out["state"] = {"checked": now if covered else before.get("checked"), "services": new}
     return out
 
 
@@ -515,9 +526,7 @@ def matches(name: str, pattern: str) -> bool:
 
 def check_url(address: str) -> tuple[str, str]:
     """Which list the answer belongs to, and the line for it."""
-    shown = address.split("?")[0]
-    for pattern, new in SECRETS[:1]:
-        shown = pattern.sub(new, shown)
+    shown = re.sub(r"//[^/@]*@", "//", re.split(r"[?#]", address)[0])  # without the parts that may hold a password
     started = time.monotonic()
     try:
         with urllib.request.urlopen(urllib.request.Request(address, headers={"User-Agent": "prod-check"}), timeout=20) as answer:
@@ -533,7 +542,7 @@ def check_url(address: str) -> tuple[str, str]:
 def live_versions(live: dict[str, list[str]]) -> tuple[list[str], list[str]]:
     """How far each live commit is behind the default branch on the remote. Reads the local clone only."""
     if not live:
-        return [], ["live version: no image says which commit it was built from"]
+        return [], []
     try:
         head = run("git", "ls-remote", "origin", "HEAD").split()[0]
     except (Unavailable, IndexError) as error:
@@ -574,7 +583,7 @@ def check(name: str, note_path: Path, since: int | None) -> None:
     state, missed = {"servers": {}, "errors": {}}, []
     try:
         state = read_state(state_path)
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
         missed.append(f"earlier checks: {state_path} is damaged, so everything looks new; it is replaced now")
     now, ignored = time.time(), [plain(e["text"]).lower() for e in note["ignore"]]
     with ThreadPoolExecutor(8) as pool:
@@ -587,10 +596,14 @@ def check(name: str, note_path: Path, since: int | None) -> None:
         broken += result["broken"]
         missed += result["missed"]
         for commit, services in result["live"].items():
-            live.setdefault(commit, []).extend(services)
+            live.setdefault(commit, []).extend(f"{result['host']}: {service}" for service in services)
+        if result["unlabelled"]:
+            missed.append(f"{result['host']}: live version of {', '.join(result['unlabelled'])}: the image does not say its commit")
         hours = result["seconds"] / HOUR
         for key, item in sorted(result["errors"].items(), key=lambda pair: (pair[1]["warning"], -pair[1]["count"])):
             key, rate = f"{result['host']}/{key}", item["count"] / hours
+            if key in state["errors"]:  # only what happened since the last check says whether it became worse
+                rate = item["fresh"] / max(1, min(hours, result["gap"] / HOUR))
             known = state["errors"].get(key)
             line = f"{result['host']}: {item['service']}: {item['count']}x, last {item['last']}: {item['text']}"
             if not known:
@@ -598,17 +611,18 @@ def check(name: str, note_path: Path, since: int | None) -> None:
                 if len(new) > SHOWN_NEW:  # not shown, so it stays new, and the next check reads this time again
                     postponed.add(result["host"])
                     continue
-            elif item["count"] >= 10 and rate >= 3 * known["rate"]:
+            elif item["fresh"] >= 10 and rate >= 3 * known["rate"]:
                 worse.append(f"{line} (was {known['rate']:.1f} an hour, now {rate:.1f}; first seen {clock(known['first'])})")
                 if len(worse) > SHOWN_NEW:
                     postponed.add(result["host"])
                     continue
             else:
                 still.append(f"{line} (first seen {clock(known['first'])})")
-            state["errors"][key] = {"first": known["first"] if known else now, "last": now, "rate": rate}
+            state["errors"][key] = {"first": known["first"] if known else now, "last": now, "rate": rate if item["fresh"] or not known else known["rate"]}
         if result["state"]:
             if result["host"] in postponed:
-                result["state"]["checked"] = state["servers"].get(result["host"], {}).get("checked")
+                earlier = state["servers"].get(result["host"], {}).get("checked") or now
+                result["state"]["checked"] = min(earlier, now - result["seconds"])
             state["servers"][result["host"]] = result["state"]
     broken += [line for kind, line in pages if kind == "broken"]
     missed += [line for kind, line in pages if kind == "missed"]

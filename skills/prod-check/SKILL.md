@@ -77,7 +77,7 @@ which.
 When the user says that an error does not matter, record it, so that it stays quiet:
 
 ```bash
-uv run <skill>/scripts/prod.py ignore "page failed on attempt 1" --why "The shop is slow and the retry works"
+uv run <skill>/scripts/prod.py ignore "page failed on attempt" --why "The shop is slow and the retry works"
 ```
 
 Choose a part of the message that fits only that error. The rule hides every line that
