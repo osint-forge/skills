@@ -479,7 +479,7 @@ def patiently(ask: Callable[[], dict], args: argparse.Namespace, start: float) -
             errors += 1
             if errors > 3 or time.monotonic() - start >= args.timeout:
                 raise
-            time.sleep(args.interval)
+            time.sleep(max(0, min(args.interval, args.timeout - (time.monotonic() - start))))
 
 
 def commit_checks(snap: dict, commit: str) -> dict:
@@ -522,7 +522,7 @@ def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
             return EXIT_ACTION
         # Workflows register one by one, some only after another has finished: believe a finished
         # list only when it has stayed the same for a while.
-        if pending or (found := {(c["source"], c["name"]) for c in checks}) != known:
+        if pending or (found := {(c["source"], c["name"], c["when"]) for c in checks}) != known:
             known, since = None if pending else found, time.monotonic()
         settled = not pending and time.monotonic() - since >= NO_CHECKS_GRACE
         if superseded and settled and not late:
@@ -591,6 +591,8 @@ def cmd_merge(args: argparse.Namespace) -> int:
 def remove_worktree(folder: str, primary: str) -> str | None:
     """Remove a linked worktree that holds nothing of its own; otherwise say why it stays."""
     path = Path(folder)
+    if redirected := [name for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE") if name in os.environ]:
+        return f"{redirected[0]} is set, so git would look at another folder than its worktree {folder}: unset it"
     if not path.is_dir():
         return f"the folder of its worktree {folder} is missing: run 'git worktree prune' if it is gone for good"
     if Path.cwd().resolve().is_relative_to(path.resolve()):

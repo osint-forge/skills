@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -374,6 +375,15 @@ def test_wait_after_merge():
     after("a failure that registers after a cancellation is not missed", 1, f"checks failed on main at {merge}",
           {merge: [[cancelled], [cancelled], [cancelled, check_run("Lint", "COMPLETED", "FAILURE", workflow="Lint")]], newer: [[good]]},
           tip=newer, grace=0.5)
+    clock = [0.0]  # a clock that only moves when the script sleeps, so slow machines change nothing
+    real = land.time
+    land.time = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    try:
+        after("a rerun starts the wait for late checks again", 8, "WAITING more checks may still start",
+              {merge: [[good]] * 3 + [[check_run("Test", "COMPLETED", "SUCCESS", when="2026-01-01T00:09:00Z")]]},
+              "--timeout", "70", "--interval", "15", grace=60)
+    finally:
+        land.time = real
     slow = check_run("Lint", "IN_PROGRESS", None, workflow="Lint")
     after("a check still running beside a cancelled one is waited for", 1, f"checks failed on main at {merge}",
           {merge: [[cancelled, slow], [cancelled, check_run("Lint", "COMPLETED", "FAILURE", workflow="Lint")]], newer: [[good]]}, tip=newer)
@@ -383,6 +393,17 @@ def test_wait_after_merge():
     after("wait gives checks time to register", 8, "WAITING more checks may still start", {merge: [[]]}, "--timeout", "0", grace=60)
     after("a running check after the timeout", 8, "WAITING Test", {merge: [[running]]}, "--timeout", "0")
     after("more checks than one page are not a pass", 1, "more than 100 checks", {merge: [[good]]}, more_checks=True)
+
+
+    hub = FakeGitHub()
+    hub.on_poll = lambda _: (_ for _ in ()).throw(land.LandError("HTTP 502"))
+    naps, real = [], land.time.sleep
+    land.time.sleep = lambda seconds: (naps.append(seconds), real(min(seconds, 0.3)))
+    try:
+        call(hub, "wait", "7", "--interval", "120", "--timeout", "0.2")
+    finally:
+        land.time.sleep = real
+    check("a retry does not outlast the timeout", naps and max(naps) <= 0.2, naps)
 
 
 def git(cwd, *args):
@@ -521,6 +542,12 @@ def test_local(root):
         code, out = call(hub, "cleanup", "7", "--remove-worktree")
         check(name, code == 1 and text in out and linked.is_dir() and land.branch_tip("fix") == head, (code, out))
 
+    os.environ["GIT_WORK_TREE"] = str(repo)
+    try:
+        kept = land.remove_worktree(str(linked), str(repo))
+    finally:
+        del os.environ["GIT_WORK_TREE"]
+    check("a worktree is not judged by another folder", "GIT_WORK_TREE is set" in (kept or "") and linked.is_dir(), kept)
     os.chdir(linked)
     keeps_worktree("a worktree is not removed from inside", "runs inside its worktree")
     os.chdir(repo)
