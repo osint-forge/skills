@@ -2125,6 +2125,9 @@ def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(encoding="utf-8")
+    if sys.version_info < (3, 12):
+        print("error: Python 3.13 or newer is needed; 'uv run' downloads one", file=sys.stderr)
+        return 1
     # Windows looks in the current folder first, so a repository could supply its own "git" or "codex".
     os.environ["NoDefaultCurrentDirectoryInExePath"] = "1"
     args = build_parser().parse_args(argv)

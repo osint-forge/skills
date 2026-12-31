@@ -312,6 +312,11 @@ def test_merge_and_wait():
     code, out = call(hub, "wait", "7", "--admin", "--interval", "0", "--timeout", "0")
     check("wait gives up at the timeout", code == 8 and "WAITING Test" in out, (code, out))
     hub = FakeGitHub()
+    answers = [json.JSONDecodeError("cut off", "", 0)]
+    hub.on_poll = lambda _: (_ for _ in ()).throw(answers.pop()) if answers else None
+    code, out = call(hub, "wait", "7", "--admin", "--interval", "0")
+    check("wait survives one unreadable answer", code == 0 and not answers, (code, out))
+    hub = FakeGitHub()
     hub.on_poll = lambda _: (_ for _ in ()).throw(land.LandError("gh pr checks failed: HTTP 502"))
     code, out = call(hub, "wait", "7", "--interval", "0")
     check("wait reports GitHub being down", code == 2 and "502" in out, (code, out))
@@ -420,7 +425,8 @@ def test_local(root):
 
     where = {"owner": "o", "name": "r", "host": "github.com"}
     real_run = land.run
-    aliases = {"github.com-work": "github.com", "github-443": "ssh.github.com", "github-lab": "git.corp.example"}
+    aliases = {"github.com-work": "github.com", "github-443": "ssh.github.com", "github-lab": "git.corp.example",
+               "github.com": "127.0.0.1"}
 
     def fake_ssh(cmd, *rest):
         if cmd[0] != "ssh":
@@ -430,7 +436,8 @@ def test_local(root):
     land.run = fake_ssh
     for url, expected in (
         ("https://github.com/O/r.git", True), ("git@github.com:o/r.git", True), ("git@github-work:o/r", True),
-        ("git@github.com-work:o/r.git", True), ("github-443:o/r", True), ("git@github-lab:o/r", False), ("https://github.com-work/o/r", False),
+        ("git@github.com-work:o/r.git", True), ("git@github.com-unknown:o/r.git", True), ("git@gitlab.com:o/r.git", False),
+        ("github-443:o/r", True), ("git@github-lab:o/r", False), ("https://github.com-work/o/r", False),
         ("ssh://git@ssh.github.com:443/o/r.git", True), ("https://gitlab.com/o/r.git", False),
         ("https://notgithub.com/o/r", False), ("https://github.com/x/o/r2", False),
     ):
@@ -479,9 +486,12 @@ def test_environment(root):
             (folder / f"{name}.cmd").write_text("@echo planted>ran.txt\n", encoding="utf-8")
         env = {k: v for k, v in os.environ.items() if k.lower() != "nodefaultcurrentdirectoryinexepath"}
         env["PATH"] = str(Path(shutil.which("git")).parent)  # without gh, so nothing reaches GitHub
-        done = subprocess.run([sys.executable, "-B", str(SCRIPT), "status", "7"], cwd=folder, env=env, capture_output=True, text=True)
-        check("a program inside the project is never run",
-              done.returncode == 2 and "gh is not installed" in done.stderr and not (folder / "ran.txt").exists(), done)
+        if shutil.which("gh", path=env["PATH"]):
+            print("skip a program inside the project is never run: gh and git share a folder")
+        else:
+            done = subprocess.run([sys.executable, "-B", str(SCRIPT), "status", "7"], cwd=folder, env=env, capture_output=True, text=True)
+            check("a program inside the project is never run",
+                  done.returncode == 2 and "gh is not installed" in done.stderr and not (folder / "ran.txt").exists(), done)
 
     land.gh = lambda *args: "\x1b[1;37m{"
     out = io.StringIO()

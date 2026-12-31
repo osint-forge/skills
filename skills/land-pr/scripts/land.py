@@ -354,7 +354,7 @@ def matching_remote(snap: dict) -> str | None:
     if not shutil.which("git"):
         return None
     found = git("rev-parse", "--git-dir", ok_codes=(0, 128))
-    if "safe.directory" in found.stderr:  # common in containers; without this, unpushed work would go unnoticed
+    if found.returncode and "safe.directory" in found.stderr:  # common in containers; without this, unpushed work would go unnoticed
         raise LandError(f"git does not trust this checkout: {plain(found.stderr)}")
     if found.returncode:
         return None
@@ -366,9 +366,11 @@ def matching_remote(snap: dict) -> str | None:
         host = re.match(r"(?:[a-z+]+://)?(?:[^@/]+@)?([^/:]+)[:/]", url, re.I)
         if host:
             ssh = not re.match(r"(?!ssh|git\+ssh)[a-z+]+://", url, re.I) and re.fullmatch(r"\w[\w.-]+", host[1])
-            name = real_host(host[1]) if ssh else host[1].lower()
-            # A name without a dot that SSH does not know may still stand for any host.
-            if "." in name and not f".{name}".endswith(f".{snap['host'].lower()}"):
+            written, wanted_host = host[1].lower(), snap["host"].lower()
+            names = {written, real_host(host[1]) if ssh else written}  # SSH may send github.com itself through a proxy
+            # An alias SSH does not know here may come from another config file: accept "github-work" and "github.com-work".
+            alias = all("." not in name for name in names) or (ssh and written.startswith((f"{wanted_host}-", f"{wanted_host}_")))
+            if not alias and not any(f".{name}".endswith(f".{wanted_host}") for name in names):
                 continue
         return key.removeprefix("remote.").removesuffix(".url")
     return None
@@ -456,7 +458,7 @@ def cmd_wait(args: argparse.Namespace) -> int:
         try:
             snap = snapshot(args.pr)
             errors = 0
-        except LandError:
+        except (LandError, json.JSONDecodeError):
             errors += 1
             if errors > 3 or elapsed >= args.timeout:
                 raise
