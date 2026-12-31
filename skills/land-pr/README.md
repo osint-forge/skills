@@ -7,7 +7,7 @@ risk, fixes for what holds up, CI, the merge, cleanup and a check of the result.
 ## What it will and will not do
 
 Asking your agent to land a PR lets it push fixes to that PR's branch, merge it and
-delete the merged local branch. When you are an admin and the only thing missing is an
+delete the merged local branch, along with the worktree it made for that PR. When you are an admin and the only thing missing is an
 approving review, it merges with your admin rights.
 
 `scripts/land.py` checks the PR again right before merging and refuses when:
@@ -47,7 +47,9 @@ npx skills add osint-forge/skills --skill land-pr --skill council-review
 ## Network and files
 
 The script talks only to GitHub, through `gh` and `git`. It writes no files of its own;
-`cleanup` updates the base branch and deletes the merged local branch in your checkout.
+`cleanup` updates the base branch and deletes the merged local branch in your checkout. With
+`--remove-worktree` it also removes that branch's worktree, unless it has uncommitted changes
+or ignored files other than caches such as `node_modules`.
 
 ## Use the script directly
 
@@ -55,7 +57,8 @@ The script talks only to GitHub, through `gh` and `git`. It writes no files of i
 uv run scripts/land.py status 123
 uv run scripts/land.py wait 123 --admin
 uv run scripts/land.py merge 123 --head <commit> --base main --admin
-uv run scripts/land.py cleanup 123
+uv run scripts/land.py cleanup 123 --remove-worktree
+uv run scripts/land.py wait 123    # after the merge: the base branch's checks
 ```
 
 Exit codes: 0 ready or done, 1 needs action, 2 error, 8 still waiting.

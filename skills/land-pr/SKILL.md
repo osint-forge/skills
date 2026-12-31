@@ -17,7 +17,7 @@ first.
 
 Asking to land a PR allows, for that PR only: committing and pushing fixes to its
 branch, merging it, bypassing a missing approving review as an admin when the script
-accepts it, and deleting the merged local branch. If this task's change has no PR yet,
+accepts it, and deleting the merged local branch with the worktree you made for it. If this task's change has no PR yet,
 it also allows opening one, following the repository's conventions.
 
 It does not allow force-pushing, replying to or resolving review comments, merging over
@@ -109,10 +109,21 @@ uv run <skill>/scripts/land.py cleanup 123
 ```
 
 It updates the base branch and deletes the local branch. It keeps a branch with extra
-commits, uncommitted changes or its own worktree, and says why. Then check that the merge
-works: the base branch's CI for the merge commit and, when the repository says how, a
-read-only look at the deployment. If something broke, report it and propose a fix or a
-revert; do not start either unasked.
+commits, uncommitted changes or its own worktree, and says why. Add `--remove-worktree` when
+you made that worktree for this PR or the user agrees: it goes too, unless files in it would
+be lost. Run this from the main checkout, not from inside the worktree.
+
+Then check that the merge works:
+
+```bash
+uv run <skill>/scripts/land.py wait 123
+```
+
+For a merged PR, `wait` follows the base branch's CI for the merge commit, or for the newest
+commit when a later push cancelled those checks. Exit code 8 means run it again. `NO CHECKS`
+means that nothing tested the merge: say so in the report. When the repository says how, also
+take a read-only look at the deployment. If something broke, report it and propose a fix or
+a revert; do not start either unasked.
 
 ## 7. Report
 
