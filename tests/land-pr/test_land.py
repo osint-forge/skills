@@ -324,7 +324,8 @@ def test_merge_and_wait():
 
 def git(cwd, *args):
     return subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", *args],
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false",
+         "-c", "commit.gpgsign=false", *args],
         cwd=cwd, check=True, capture_output=True, text=True).stdout.strip()
 
 

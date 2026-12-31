@@ -40,7 +40,8 @@ def check(name, condition, info: object = ""):
 
 
 def git(cwd, *args):
-    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false", *args],
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false",
+                    "-c", "commit.gpgsign=false", *args],
                    cwd=cwd, check=True, capture_output=True)
 
 
