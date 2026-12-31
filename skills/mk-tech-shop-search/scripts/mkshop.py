@@ -2609,8 +2609,10 @@ ACC_NOTE_SHARE = 0.5
 def relevance_counts(records, statuses):
     """Per shop that answered: how many hits contain every word of a query that found them
     (exactly what --strict keeps) and how many the title analysis calls accessories (not
-    counted when the query that found them asks for an accessory itself)."""
+    counted when the query that found them asks for an accessory itself). Returns the ids of
+    those accessory records."""
     acc_query = {}
+    unasked = set()
     counts = {k: [0, 0, 0] for k, st in statuses.items() if st["status"] in ("ok", "partial")}
     for r in records:
         c = counts.get(r.get("store"))
@@ -2625,11 +2627,13 @@ def relevance_counts(records, statuses):
                     acc_query[q] = bool(signature(q).accessory)
             if not any(acc_query[q] for q in qs):
                 c[2] += 1
+                unasked.add(id(r))
     for k, (n, words, acc) in counts.items():
         st = statuses[k]
         st["relevance"] = {"hits": n, "all_words": words, "accessories": acc}
         if n >= ACC_NOTE_MIN_HITS and acc >= ACC_NOTE_SHARE * n:
             st.setdefault("notes", []).append(f"mostly accessories ({acc} of {n})")
+    return unasked
 
 
 def alnum_words(s):
@@ -2696,7 +2700,7 @@ def cmd_search(ctx, a):
         records += r.pop("records")
         statuses[k] = r
     annotate(records)
-    relevance_counts(records, statuses)
+    accessories = relevance_counts(records, statuses)
     total = len(records)
     kept, dropped = filter_records(records, a, statuses, queries if a.strict else None)
     hidden = 0
@@ -2708,7 +2712,11 @@ def cmd_search(ctx, a):
         if hidden:
             dropped["mirror listing (--hide-mirrors)"] = hidden
     kept = sort_records(kept, a.sort)
-    env = {"command": "search", "generated_at": now_iso(), "query": queries[0] if len(queries) == 1 else queries,
+    last = 0
+    if a.sort == "price":  # the cheapest hits for a phone are its cases: products first
+        kept.sort(key=lambda r: id(r) in accessories)
+        last = sum(id(r) in accessories for r in kept)
+    env = {"command": "search", "accessories_last": last, "generated_at": now_iso(), "query": queries[0] if len(queries) == 1 else queries,
            "queries": queries, "filters": _filters_dict(a), "member_prices": MEMBER_PRICES, "dropped": dropped,
            "total_before_filters": total, "count": len(kept), "stores": statuses,
            "results": kept}
@@ -2737,7 +2745,9 @@ def _emit_listing(env, a, kept, statuses, noun):
             print_records(kept, sys.stdout, a.show, a.title_width)
         if wrote:
             print(f"wrote {len(kept)} {noun} to {', '.join(wrote)}")
-        print(footer_line(statuses, len(kept), noun) + _dropped_note(env.get("dropped")))
+        last = env.get("accessories_last")
+        print(footer_line(statuses, len(kept), noun) + (f"; {last} accessories listed last" if last else "")
+              + _dropped_note(env.get("dropped")))
     sys.stdout.flush()
     with _print_lock:
         print("", file=sys.stderr)
@@ -5275,7 +5285,8 @@ def build_parser():
         sp.add_argument("--max-price", type=int,
                         help="drop records whose effective price is above N MKD (and unpriced ones)")
         sp.add_argument("--sort", choices=["price", "store", "title"], default="price",
-                        help="sort order (default price: effective price, ascending; unpriced last)")
+                        help="sort order (default price: effective price, ascending; unpriced last; "
+                             "search puts accessories you did not ask for after the products)")
         sp.add_argument("--json", nargs="?", const="-", metavar="PATH", help=json_help)
         sp.add_argument("--csv", metavar="PATH", help="also write the kept records as CSV ('-' = stdout)")
         sp.add_argument("--show", type=int, default=DEFAULT_SHOW,
