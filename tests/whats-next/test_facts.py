@@ -291,6 +291,19 @@ def test_project(root):
         keys.append(facts.project_key(folder, ""))
     check("worktrees without a remote share a memory", keys[0] == keys[1] and keys[0].startswith("_app--"), keys)
 
+    os.chdir(repo)
+    check("a clean worktree is not listed", not any("linked" in line for line in facts.other_worktrees()), facts.other_worktrees())
+    (linked / "a b.txt").write_text("x", encoding="utf-8")
+    lines = facts.other_worktrees()
+    check("unfinished work in another worktree is listed with its age",
+          len(lines) == 1 and "linked (same): 1 uncommitted file(s), last change 0 min ago" in lines[0], lines)
+    os.chdir(linked)
+    check("the current worktree is not another one", not any("linked" in line for line in facts.other_worktrees()), facts.other_worktrees())
+
+    saved, facts.gh = facts.gh, lambda *args: None if args[0] == "workflow" else [] if args[0] == "run" else ANSWERS[args[:2]]
+    check("a project without workflows has no failing CI", facts.ci("o/r", []) == [])
+    facts.gh = saved
+
     broken = root / "broken"
     (broken / ".git").mkdir(parents=True)
     os.chdir(broken)

@@ -155,6 +155,34 @@ def working_tree() -> list[str]:
     return lines
 
 
+def other_worktrees() -> list[str]:
+    """Uncommitted work in the project's other worktrees, and when it last changed: another agent may be on it."""
+    here = Path.cwd().resolve()
+    folders = [Path(line.removeprefix("worktree ")) for line in run("git", "worktree", "list", "--porcelain").splitlines()
+               if line.startswith("worktree ")]
+
+    def look(folder: Path) -> tuple[float, str] | None:
+        if not folder.is_dir() or folder.resolve() == here:
+            return None
+        try:
+            status = run("git", "-C", str(folder), "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--branch",
+                         "--no-renames", "--untracked-files=all").split("\0")
+        except Unavailable:
+            return None  # a bare repository, or a folder git no longer knows
+        changed = [entry[3:] for entry in status[1:] if entry]
+        if not changed:
+            return None
+        times = [file.stat().st_mtime for name in changed if (file := folder / name).exists()]
+        minutes = int((time.time() - max(times)) // 60) if times else None
+        when = ("unknown" if minutes is None else f"{minutes} min ago" if minutes < 120 else f"{minutes // 60}h ago"
+                if minutes < 2880 else f"{minutes // 1440}d ago")
+        return -max(times, default=0), (f"{plain(folder)} ({plain(status[0].removeprefix('## '))}): "
+                                        f"{len(changed)} uncommitted file(s), last change {when}")
+
+    with ThreadPoolExecutor(8) as pool:
+        return [line for _, line in sorted(filter(None, pool.map(look, folders)))]
+
+
 def default_branch() -> str:
     for name in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
         ref = f"refs/{'remotes' if '/' in name else 'heads'}/{name}"
@@ -253,7 +281,7 @@ def ci(repo: str, missed: list[str]) -> list[str]:
     branch = (gh("repo", "view", repo, "--json", "defaultBranchRef")["defaultBranchRef"] or {}).get("name")
     if not branch:
         return []
-    active = {w["id"] for w in gh("workflow", "list", "-R", repo, "--limit", "200", "--json", "id")}
+    active = {w["id"] for w in gh("workflow", "list", "-R", repo, "--limit", "200", "--json", "id") or []}  # gh prints nothing when there are none
 
     def finished(*only: str) -> list[dict]:
         fields = "workflowDatabaseId,workflowName,conclusion,status,createdAt,url,event"
@@ -302,7 +330,7 @@ def show(root: Path, url: str) -> None:
     hosted = ("Open PRs", "Possibly left to do, from merged PRs", "CI failing on the default branch", "Open issues",
               "Open Dependabot alerts")
     missed = [] if repo else [f"{title}: {'the remote is not on github.com' if url else 'no remote'}" for title in hosted]
-    sections = [("Working tree", working_tree, ()), ("Local branches not in the default branch", branches, (repo, missed)),
+    sections = [("Working tree", working_tree, ()), ("Uncommitted work in other worktrees", other_worktrees, ()), ("Local branches not in the default branch", branches, (repo, missed)),
                 ("Recent commits on the default branch", commits, ())]
     if repo:
         sections += [(title, action, (repo, missed) if action is ci else (repo,))

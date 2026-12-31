@@ -2,7 +2,9 @@
 
 Takes one GitHub pull request from its current state to merged: a review that fits the
 risk, fixes for what holds up, CI, the merge, cleanup and a check of the result. Saying
-"land it" once replaces the usual "review it", "fix it", "is CI green?", "merge it".
+"land it" once replaces the usual "review it", "fix it", "is CI green?", "merge it". Agents
+also use it when you only agree to a merge: a PR that is already reviewed goes straight to
+the checks and the merge.
 
 ## What it will and will not do
 
