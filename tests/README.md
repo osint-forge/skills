@@ -32,7 +32,8 @@ That should list each skill and must not list anything under `tests/`.
 ## Live checks
 
 `tests/mk-tech-shop-search/live_smoke.py` searches every real shop once and fails when
-a shop stops answering or its records lose their title, URL or price. It is not a
+a shop stops answering, its records lose their title, URL, price, brand or EAN (where the
+shop lists them), or a client falls back to a poorer source. It is not a
 `test_*.py` file, so the offline runner skips it; the `Live smoke` workflow runs it
 weekly and on demand:
 

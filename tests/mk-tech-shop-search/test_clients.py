@@ -333,6 +333,23 @@ labels = (dds._stock("", "На барање", None), dds._stock("", "по нар
 check("ddstore: 'На барање' and 'По нарачка' read as not in stock",
       labels == ((False, "На барање"), (False, "По нарачка")), labels)
 
+# ---- DDStore: GraphQL has no part number, so `detail` reads it from the product page
+class _Page:
+    def __init__(self, part_number):
+        self.text = ('<table id="product-attribute-specs-table"><tr><th>Part Number</th>'
+                     f"<td>{part_number}</td></tr></table>")
+
+
+found = []
+for number in ("8806099020699", "210-BWLP", "N/A"):
+    dd = dds.DDStore.__new__(dds.DDStore)
+    dd.html_get = lambda url, page=_Page(number): page
+    rec = {"url": "x", "ean": None, "mpn": None, "extra": {"part_number": None, "offers": None}}
+    dd._add_offers(rec)
+    found.append((rec["ean"], rec["mpn"], rec["extra"]["part_number"]))
+check("ddstore: detail takes the EAN or MPN from the product page",
+      found == [("8806099020699", None, "8806099020699"), (None, "210-BWLP", "210-BWLP"), (None, None, "N/A")], found)
+
 # ---- Tehnomarket: the ONLINE price (what the anonymous cart charges) wins over SMART, and SMART
 # over the regular price; the SMART price stays visible
 tm = tmk.Tehnomarket.__new__(tmk.Tehnomarket)

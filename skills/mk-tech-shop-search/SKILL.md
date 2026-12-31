@@ -64,7 +64,7 @@ escape `&`, `<` and `>` in shop text, and `"` in link URLs.
 | `tehnomarket` | Tehnomarket | Electronics and appliance chain with stores nationwide: appliances, TV, phones, computers | per-store availability in every listing; no EAN |
 | `anhoch` | Anhoch | IT and consumer electronics chain: gaming, computers, TV/audio, phones, networking, components, AC/smart home | per-store availability, quantity (capped at 10), MPN, brand facets |
 | `neksio` | Neksio | An IT distributor's webshop: peripherals, components, cables/networking, gaming gear, small appliances; no TVs or large appliances | exact quantities, EAN, warranty days |
-| `ddstore` | DDStore | IT and electronics: components, peripherals, printers/toner, laptops, phones, monitors, TVs, networking, AC | EAN, facets, availability labels incl. "ask for stock" |
+| `ddstore` | DDStore | IT and electronics: components, peripherals, printers/toner, laptops, phones, monitors, TVs, networking, AC | EAN in `detail` only, facets, availability labels incl. "ask for stock" |
 | `hivetec` | Hivetec | Gaming and PC specialist | facets; no EAN, no quantities |
 | `gjirafa50` | Gjirafa50 | Online-only, very large catalogue with the widest brand range | delivery quote per product; most items are supplier orders |
 | `zirafamall` | ZirafaMall | Gjirafa's marketplace: mirrors most Gjirafa50 electronics at identical prices, and adds white goods, home, fashion, sport, toys | international-supplier badge, delivery quotes |

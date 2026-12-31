@@ -136,7 +136,7 @@ REGISTRY = {
         sells="IT and electronics shop: PC components, printer consumables, "
               "peripherals, monitors, TVs, projectors, laptops, phones, "
               "networking, small home appliances, air conditioners.",
-        ean_search=False, ean_listing=True, ean_detail=True),
+        ean_search=False, ean_listing=False, ean_detail=True),
     "neptun": dict(
         name="Neptun", script="neptun.py", args=[],
         domains=["neptun.mk"],
