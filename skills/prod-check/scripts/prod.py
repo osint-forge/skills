@@ -35,7 +35,7 @@ from pathlib import Path
 HOUR, DAY = 3600, 86400
 FIRST, LONGEST, SHORTEST = DAY, 7 * DAY, HOUR  # seconds of logs: first check, most, least
 MAX_LINES = 3000  # suspicious log lines read per service
-SHOWN = 12  # errors listed per section
+SHOWN, SHOWN_NEW = 12, 50  # kinds of errors listed: known ones, and new or worse ones
 DISK_FULL = 85  # percent
 SSH_TIMEOUT = 150  # seconds for everything on one server
 FORGET = 60 * DAY  # an error not seen for so long is new again
@@ -551,6 +551,8 @@ def check(name: str, note_path: Path, since: int | None) -> None:
             line = f"{result['host']}: {item['service']}: {item['count']}x, last {item['last']}: {item['text']}"
             if not known:
                 new.append(line)
+                if len(new) > SHOWN_NEW:
+                    continue  # not shown, so it stays new
             elif item["count"] >= 10 and rate >= 3 * known["rate"]:
                 worse.append(f"{line} (was {known['rate']:.1f} an hour, now {rate:.1f}; first seen {clock(known['first'])})")
             else:
@@ -570,7 +572,7 @@ def check(name: str, note_path: Path, since: int | None) -> None:
                          ("Errors that earlier checks reported", still), ("Live version", versions)):
         count = ("see below" if lines else "unknown") if title == "Live version" else len(lines) or "none"
         print(f"\n## {title}: {count}")
-        limit = SHOWN if "rrors" in title else len(lines)
+        limit = SHOWN if lines is still else SHOWN_NEW if lines is new or lines is worse else len(lines)
         for line in lines[:limit]:
             print(f"- {line}" if not line.startswith("  ") else line)
         if len(lines) > limit:

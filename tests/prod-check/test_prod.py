@@ -221,6 +221,12 @@ def test_server(root):
     container("shop-web", error("payment failed", 40), restarts=2)
     check("old restarts are not reported again", "restarted" not in out, out)
 
+    many = "".join(f"2026-01-01T10:00:00Z ERROR {a}{b} exploded\n" for a in "abcdefgh" for b in "qrstuvwx")
+    container("shop-web", many, restarts=2)
+    first, second = call("check")[1], call("check")[1]
+    check("errors that did not fit are still new next time", "and 14 more kinds" in first and "New errors in the logs: 14" in second, second)
+    container("shop-web", error("payment failed", 40), restarts=2)
+
     code, out = call("ignore", "Payment failed", "--why", 'a "known" one')
     _, out = call("check")
     check("an ignored error is left out", code == 0 and "payment" not in out and "40 log line(s) the user ignores" in out, out)
