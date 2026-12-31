@@ -15,6 +15,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import types
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -56,10 +57,10 @@ def reviews(state, *authors):
                                          "nodes": [{"state": state, "author": a} for a in authors]}}
 
 
-def check_run(name, status, conclusion, required=True, app=1, when="2026-01-01T00:00:00Z", workflow="CI"):
+def check_run(name, status, conclusion, required=True, app=1, when="2026-01-01T00:00:00Z", workflow="CI", number=None):
     return {"name": name, "status": status, "conclusion": conclusion, "isRequired": required, "startedAt": when,
             "completedAt": None, "link": "https://x.invalid/2", "checkSuite": {
-                "app": {"databaseId": app}, "workflowRun": {"event": "pull_request", "workflow": {"name": workflow}}}}
+                "app": {"databaseId": app}, "workflowRun": {"event": "pull_request", "workflow": {"name": workflow, "databaseId": number or len(workflow)}}}}
 
 
 class FakeGitHub:
@@ -92,6 +93,9 @@ class FakeGitHub:
         self.merges = []
         self.on_poll = None
         self.queue = False
+        self.commits = {}  # check runs of commits on main; a list of lists is one answer per poll
+        self.tip = "b" * 40
+        self.relation = "ahead"
 
     def __call__(self, *args):
         if args[:2] == ("pr", "view"):
@@ -101,6 +105,11 @@ class FakeGitHub:
             if not self.queue:
                 self.pull |= {"state": "MERGED", "mergeCommit": {"oid": "b" * 40}}
             return ""
+        if commit := next((a.removeprefix("commit=") for a in args if a.startswith("commit=")), None):
+            polls = self.commits[commit]
+            nodes = polls.pop(0) if len(polls) > 1 else polls[0]
+            page = {"contexts": {"pageInfo": {"hasNextPage": self.more_checks}, "nodes": nodes}} if nodes else None
+            return json.dumps({"data": {"repository": {"ref": {"target": {"oid": self.tip}}, "object": {"statusCheckRollup": page}}}})
         if args[:2] == ("api", "graphql"):
             if self.on_poll:
                 self.on_poll(self)
@@ -113,7 +122,7 @@ class FakeGitHub:
             repo = copy.deepcopy(self.repo) | {"pullRequest": pull}
             return json.dumps({"data": {"viewer": {"login": "me"}, "repository": repo}})
         if "/compare/" in args[-1]:
-            return json.dumps({"behind_by": self.behind})
+            return json.dumps({"behind_by": self.behind, "status": self.relation})
         if "/rules/branches/" in args[-1]:
             return json.dumps(self.rules)
         if args[-1].endswith("/protection"):
@@ -322,6 +331,81 @@ def test_merge_and_wait():
     check("wait reports GitHub being down", code == 2 and "502" in out, (code, out))
 
 
+def test_wait_after_merge():
+    merge, newer = "b" * 40, "c" * 40
+    good, bad = check_run("Test", "COMPLETED", "SUCCESS"), check_run("Test", "COMPLETED", "FAILURE")
+    running, cancelled = check_run("Test", "IN_PROGRESS", None), check_run("Test", "COMPLETED", "CANCELLED")
+    lint = check_run("Lint", "COMPLETED", "SUCCESS", workflow="Lint")
+    skipped = check_run("Test", "COMPLETED", "SKIPPED")
+
+    def after(name, code, text, commits, *flags, tip=merge, grace=0, **fields):
+        hub = FakeGitHub()
+        hub.pull |= {"state": "MERGED", "mergeCommit": {"oid": merge}}
+        hub.commits, hub.tip = commits, tip
+        for key, value in fields.items():
+            setattr(hub, key, value)
+        before, land.NO_CHECKS_GRACE = land.NO_CHECKS_GRACE, grace
+        try:
+            got, out = call(hub, "wait", "7", "--interval", "0", *flags)
+        finally:
+            land.NO_CHECKS_GRACE = before
+        check(name, got == code and text in out, (got, out))
+
+    after("after the merge, wait follows the base branch", 0, f"PASSED 1 checks on main at {merge}", {merge: [[], [running], [good]]}, grace=0.2)
+    after("a check that registers late is not missed", 1, "FAILED Test", {merge: [[lint], [lint], [lint], [lint, running], [lint, bad]]}, grace=0.5)
+    after("a failure on the base branch is reported", 1, f"checks failed on main at {merge}", {merge: [[bad]]}, tip=newer)
+    after("checks cancelled by a newer push are followed there", 0, f"PASSED 1 checks on main at {newer}",
+          {merge: [[running], [cancelled]], newer: [[], [running], [good]]}, tip=newer, grace=0.2)
+    after("a real failure is not hidden by a newer push", 1, f"checks failed on main at {merge}",
+          {merge: [[cancelled, check_run("Lint", "COMPLETED", "FAILURE")]]}, tip=newer)
+    after("cancelled checks that never ran again are not a pass", 1, "not run again on main",
+          {merge: [[cancelled]], newer: [[lint]]}, tip=newer)
+    after("checks cancelled by hand are a failure", 1, "(cancelled)", {merge: [[cancelled]]})
+    after("a rewritten base branch is not followed", 1, "(cancelled)", {merge: [[cancelled]]}, tip=newer, relation="diverged")
+    after("a base branch without checks is not a pass", 1, "NO CHECKS ran on main", {merge: [[]]})
+    after("unless the user says there are none", 0, "NO CHECKS ran on main", {merge: [[]]}, "--allow-no-checks")
+    after("only skipped checks are not a pass", 1, "NO CHECKS ran on main", {merge: [[skipped]]})
+    after("a skipped rerun does not replace a cancelled one", 1, "not run again on main", {merge: [[cancelled]], newer: [[lint, skipped]]}, tip=newer)
+    after("a skipped job does not count as run because its workflow did", 1, "not run again on main",
+          {merge: [[cancelled]], newer: [[skipped, check_run("Changes", "COMPLETED", "SUCCESS")]]}, tip=newer)
+    after("a matrix job cancelled before it had its final name counts as run", 0, "PASSED 1 checks",
+          {merge: [[cancelled]], newer: [[check_run("Test (ubuntu)", "COMPLETED", "SUCCESS")]]}, tip=newer)
+    after("two workflows with the same name are both seen", 1, "FAILED Test",
+          {merge: [[check_run("Test", "COMPLETED", "FAILURE", number=8), check_run("Test", "COMPLETED", "SUCCESS", number=9)]]})
+    after("a failure that registers after a cancellation is not missed", 1, f"checks failed on main at {merge}",
+          {merge: [[cancelled], [cancelled], [cancelled, check_run("Lint", "COMPLETED", "FAILURE", workflow="Lint")]], newer: [[good]]},
+          tip=newer, grace=0.5)
+    clock = [0.0]  # a clock that only moves when the script sleeps, so slow machines change nothing
+    real = land.time
+    land.time = types.SimpleNamespace(monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))
+    try:
+        after("a rerun starts the wait for late checks again", 8, "WAITING more checks may still start",
+              {merge: [[good]] * 3 + [[check_run("Test", "COMPLETED", "SUCCESS", when="2026-01-01T00:09:00Z")]]},
+              "--timeout", "70", "--interval", "15", grace=60)
+    finally:
+        land.time = real
+    slow = check_run("Lint", "IN_PROGRESS", None, workflow="Lint")
+    after("a check still running beside a cancelled one is waited for", 1, f"checks failed on main at {merge}",
+          {merge: [[cancelled, slow], [cancelled, check_run("Lint", "COMPLETED", "FAILURE", workflow="Lint")]], newer: [[good]]}, tip=newer)
+    after("pushes that keep cancelling do not outlast the timeout", 8, "WAITING", {merge: [[cancelled]]}, "--timeout", "0", tip=newer)
+    after("a cancelled check on a full page is not followed", 1, "more than 100 checks", {merge: [[cancelled]]}, tip=newer, more_checks=True)
+    after("a passing list is not believed until it stops growing", 8, "more checks may still start", {merge: [[good]]}, "--timeout", "0", grace=60)
+    after("wait gives checks time to register", 8, "WAITING more checks may still start", {merge: [[]]}, "--timeout", "0", grace=60)
+    after("a running check after the timeout", 8, "WAITING Test", {merge: [[running]]}, "--timeout", "0")
+    after("more checks than one page are not a pass", 1, "more than 100 checks", {merge: [[good]]}, more_checks=True)
+
+
+    hub = FakeGitHub()
+    hub.on_poll = lambda _: (_ for _ in ()).throw(land.LandError("HTTP 502"))
+    naps, real = [], land.time.sleep
+    land.time.sleep = lambda seconds: (naps.append(seconds), real(min(seconds, 0.3)))
+    try:
+        call(hub, "wait", "7", "--interval", "120", "--timeout", "0.2")
+    finally:
+        land.time.sleep = real
+    check("a retry does not outlast the timeout", naps and max(naps) <= 0.2, naps)
+
+
 def git(cwd, *args):
     return subprocess.run(
         ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "core.autocrlf=false",
@@ -453,7 +537,51 @@ def test_local(root):
     git(repo, "worktree", "add", "-q", str(linked), "fix")
     code, out = call(hub, "cleanup", "7")
     check("cleanup keeps a branch another worktree uses", code == 1 and "linked" in out and land.branch_tip("fix") == head, (code, out))
-    git(repo, "worktree", "remove", str(linked))
+
+    def keeps_worktree(name, text):
+        code, out = call(hub, "cleanup", "7", "--remove-worktree")
+        check(name, code == 1 and text in out and linked.is_dir() and land.branch_tip("fix") == head, (code, out))
+
+    os.environ["GIT_WORK_TREE"] = str(repo)
+    try:
+        kept = land.remove_worktree(str(linked), str(repo))
+    finally:
+        del os.environ["GIT_WORK_TREE"]
+    check("a worktree is not judged by another folder", "GIT_WORK_TREE is set" in (kept or "") and linked.is_dir(), kept)
+    os.chdir(linked)
+    keeps_worktree("a worktree is not removed from inside", "runs inside its worktree")
+    os.chdir(repo)
+    git(repo, "config", "status.showUntrackedFiles", "no")
+    (linked / "notes").write_text("mine", encoding="utf-8")
+    keeps_worktree("a worktree with untracked files stays", "uncommitted changes")
+    git(repo, "config", "--unset", "status.showUntrackedFiles")
+    (linked / "notes").unlink()
+    (repo / ".git" / "info" / "exclude").write_text("my.cfg\nnode_modules/\n", encoding="utf-8")
+    (linked / "my.cfg").write_text("mine", encoding="utf-8")
+    keeps_worktree("a worktree with ignored files of the user stays", "would be lost: my.cfg")
+    (linked / "my.cfg").unlink()
+    (repo / ".git" / "info" / "exclude").write_text("node_modules\n", encoding="utf-8")
+    (linked / "node_modules").write_text("mine", encoding="utf-8")
+    keeps_worktree("a file named like a cache folder stays", "would be lost: node_modules")
+    (linked / "node_modules").unlink()
+    for flag in ("assume-unchanged", "skip-worktree"):
+        git(linked, "update-index", f"--{flag}", "one")
+        (linked / "one").write_text("mine", encoding="utf-8")
+        keeps_worktree(f"edits hidden by {flag} stay", "told to ignore: one")
+        (linked / "one").write_text("one", encoding="utf-8")
+        git(linked, "update-index", f"--no-{flag}", "one")
+    git(repo, "worktree", "lock", str(linked))
+    keeps_worktree("a locked worktree stays", "could not be removed")
+    git(repo, "worktree", "unlock", str(linked))
+    (linked / "node_modules").mkdir()
+    (linked / "node_modules" / "x.js").write_text("x", encoding="utf-8")
+    code, out = call(hub, "cleanup", "7", "--remove-worktree")
+    check("a finished worktree is removed with its branch",
+          code == 0 and "removed worktree" in out and not linked.exists() and land.branch_tip("fix") is None, (code, out))
+
+    hub, head = merged_branch()
+    git(repo, "switch", "-q", "main")
+    git(repo, "pull", "-q", "--ff-only")
     git(repo, "switch", "-q", "-c", "mine")
     code, out = call(hub, "cleanup", "7")
     check("cleanup leaves an unrelated checkout where it is",
@@ -519,6 +647,7 @@ def main():
             test_gate()
             test_people()
             test_merge_and_wait()
+            test_wait_after_merge()
             test_local(root)
             test_environment(root)
         finally:

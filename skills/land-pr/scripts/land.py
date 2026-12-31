@@ -6,7 +6,7 @@
 """Check, wait for, merge and clean up after one GitHub pull request.
 
   status   show what still blocks the merge
-  wait     wait for the checks, stopping at the first failure
+  wait     wait for the checks, stopping at the first failure; once merged, those of the merge commit
   merge    check everything again, then merge exactly the reviewed commit
   cleanup  after the merge, update the base branch and delete the local branch
 
@@ -23,6 +23,8 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Callable
+from pathlib import Path
 from urllib.parse import quote
 
 EXIT_OK, EXIT_ACTION, EXIT_ERROR, EXIT_WAITING = 0, 1, 2, 8
@@ -33,6 +35,15 @@ KNOWN_RULES = {
 }
 TEAM_APPROVALS = 3  # this many recent PRs approved by other people means a team reviews here
 NO_CHECKS_GRACE = 60  # seconds for GitHub to register checks after a push
+# Ignored folders that tools create again, so removing a worktree may delete them.
+CACHES = {"node_modules", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"}
+
+CONTEXTS = """contexts(first: 100) { pageInfo { hasNextPage } nodes {
+        ... on CheckRun { name status conclusion startedAt completedAt link: detailsUrl
+          isRequired(pullRequestNumber: $number)
+          checkSuite { app { databaseId } workflowRun { event workflow { name databaseId } } } }
+        ... on StatusContext { name: context state createdAt link: targetUrl
+          isRequired(pullRequestNumber: $number) } } }"""
 
 QUERY = """query($owner: String!, $name: String!, $number: Int!) {
   viewer { login }
@@ -43,12 +54,7 @@ QUERY = """query($owner: String!, $name: String!, $number: Int!) {
       mergeable mergeStateStatus reviewDecision changedFiles additions deletions
       author { login } mergeCommit { oid }
       potentialMergeCommit { statusCheckRollup { state } }
-      statusCheckRollup { contexts(first: 100) { pageInfo { hasNextPage } nodes {
-        ... on CheckRun { name status conclusion startedAt completedAt link: detailsUrl
-          isRequired(pullRequestNumber: $number)
-          checkSuite { app { databaseId } workflowRun { event workflow { name } } } }
-        ... on StatusContext { name: context state createdAt link: targetUrl
-          isRequired(pullRequestNumber: $number) } } } }
+      statusCheckRollup { CONTEXTS }
       baseRef { branchProtectionRule { requiresDeployments } }
       latestOpinionatedReviews(first: 100) { pageInfo { hasNextPage } nodes { state author { __typename login } } }
       reviewRequests(first: 100) { pageInfo { hasNextPage } nodes { requestedReviewer {
@@ -59,7 +65,14 @@ QUERY = """query($owner: String!, $name: String!, $number: Int!) {
     pullRequests(states: MERGED, first: 20, orderBy: {field: CREATED_AT, direction: DESC}) {
       nodes { author { __typename login } latestOpinionatedReviews(first: 100) { nodes { state author { __typename login } } } } }
   }
-}"""
+}""".replace("CONTEXTS", CONTEXTS)
+
+COMMIT_QUERY = """query($owner: String!, $name: String!, $number: Int!, $commit: GitObjectID!, $base: String!) {
+  repository(owner: $owner, name: $name) {
+    ref(qualifiedName: $base) { target { oid } }
+    object(oid: $commit) { ... on Commit { statusCheckRollup { CONTEXTS } } }
+  }
+}""".replace("CONTEXTS", CONTEXTS)
 
 
 class LandError(Exception):
@@ -214,9 +227,14 @@ def latest_checks(pull: dict) -> list[dict]:
         result = node.get("state") or (node["conclusion"] if done else "PENDING")
         bucket = {"SUCCESS": "pass", "NEUTRAL": "pass", "SKIPPED": "skipping",
                   "PENDING": "pending", "EXPECTED": "pending"}.get(result, "fail")
-        key = node["name"], app, workflow.get("event"), (workflow.get("workflow") or {}).get("name")
+        kind = workflow.get("workflow") or {}
+        # By ID: two workflows can have the same name.
+        source = app, workflow.get("event"), kind.get("databaseId") or kind.get("name") or node["name"]
+        key = node["name"], source
         if key not in latest or when >= latest[key]["when"]:
             latest[key] = {"name": node["name"], "app": app, "bucket": bucket, "when": when,
+                           "cancelled": result in ("CANCELLED", "STALE"),
+                           "source": source, "workflow": kind.get("name") or node["name"],
                            "required": node["isRequired"], "link": node.get("link") or ""}
     return list(latest.values())
 
@@ -451,19 +469,94 @@ def cmd_status(args: argparse.Namespace) -> int:
     return report(*examine(args))
 
 
-def cmd_wait(args: argparse.Namespace) -> int:
-    start, errors = time.monotonic(), 0
+def patiently(ask: Callable[[], dict], args: argparse.Namespace, start: float) -> dict:
+    """An answer from GitHub, asking again after a few errors in a row."""
+    errors = 0
     while True:
-        elapsed = time.monotonic() - start
         try:
-            snap = snapshot(args.pr)
-            errors = 0
+            return ask()
         except (LandError, json.JSONDecodeError):
             errors += 1
-            if errors > 3 or elapsed >= args.timeout:
+            if errors > 3 or time.monotonic() - start >= args.timeout:
                 raise
-            time.sleep(args.interval)
+            time.sleep(max(0, min(args.interval, args.timeout - (time.monotonic() - start))))
+
+
+def commit_checks(snap: dict, commit: str) -> dict:
+    """The checks of a commit on the base branch, and the newest commit there."""
+    answer = json.loads(gh(
+        "api", "graphql", "--hostname", snap["host"], "-f", f"query={COMMIT_QUERY}",
+        "-f", f"owner={snap['owner']}", "-f", f"name={snap['name']}", "-F", f"number={snap['pr']['number']}",
+        "-f", f"commit={commit}", "-f", f"base=refs/heads/{snap['pr']['baseRefName']}",
+    ))["data"]["repository"]
+    rollup = (answer["object"] or {}).get("statusCheckRollup")
+    return {"checks": latest_checks({"statusCheckRollup": rollup}), "tip": ((answer["ref"] or {}).get("target") or {}).get("oid"),
+            "more": bool(rollup and rollup["contexts"]["pageInfo"]["hasNextPage"])}
+
+
+def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
+    """Follow the checks of the merge commit. When a newer push cancelled some, follow the newest commit instead."""
+    base, merged = snap["pr"]["baseRefName"], (snap["pr"]["mergeCommit"] or {}).get("oid")
+    if not merged:
+        raise LandError("GitHub does not name the merge commit yet: try again")
+    commit, owed = merged, {}  # owed: cancelled checks that must run on the newer commit
+    known, since = None, time.monotonic()
+    print(f"{snap['pr']['url']} is merged as {merged}")
+    while True:
+        state = patiently(lambda: commit_checks(snap, commit), args, start)
+        checks, tip = state["checks"], state["tip"]
+        late = time.monotonic() - start >= args.timeout
+        failed = [c for c in checks if c["bucket"] == "fail"]
+        pending = [c["name"] for c in checks if c["bucket"] == "pending"]
+        superseded = False
+        if failed and all(c["cancelled"] for c in failed) and tip and tip != commit:
+            compare = f"repos/{snap['owner']}/{snap['name']}/compare/{merged}...{tip}"
+            superseded = patiently(lambda: json.loads(gh("api", "--hostname", snap["host"], compare)), args, start)["status"] == "ahead"
+        if failed and not superseded:
+            for item in failed:
+                print(f"FAILED {plain(item['name'])}{' (cancelled)' if item['cancelled'] else ''}  {item['link']}")
+            print(f"checks failed on {base} at {commit}")
+            return EXIT_ACTION
+        if state["more"]:
+            print("more than 100 checks: this script cannot see them all, so look on GitHub")
+            return EXIT_ACTION
+        # Workflows register one by one, some only after another has finished: believe a finished
+        # list only when it has stayed the same for a while.
+        if pending or (found := {(c["source"], c["name"], c["when"]) for c in checks}) != known:
+            known, since = None if pending else found, time.monotonic()
+        settled = not pending and time.monotonic() - since >= NO_CHECKS_GRACE
+        if superseded and settled and not late:
+            print(f"a newer push cancelled checks of {commit[:12]}; following {tip}, which contains the merge")
+            owed |= {(c["source"], c["name"]): c["workflow"] for c in failed}
+            commit, known, since = tip, None, time.monotonic()
             continue
+        ran = {c["source"] for c in checks if c["bucket"] == "pass"}
+        # A matrix job cancelled early has no final name, so its workflow counts, unless the job itself was skipped.
+        skipped = {(c["source"], c["name"]) for c in checks if c["bucket"] == "skipping"}
+        absent = sorted({name for job, name in owed.items() if job[0] not in ran or job in skipped})
+        if settled and not superseded:
+            if absent:
+                print(f"cancelled and not run again on {base} at {commit}: {plain(', '.join(absent))}")
+                return EXIT_ACTION
+            if ran:
+                print(f"PASSED {sum(c['bucket'] == 'pass' for c in checks)} checks on {base} at {commit}")
+                return EXIT_OK
+            print(f"NO CHECKS ran on {base} at {commit}: nothing confirms that the merge works")
+            return EXIT_OK if args.allow_no_checks else EXIT_ACTION
+        if late:
+            for name in dict.fromkeys(pending or absent or [f"more checks may still start: this takes a --timeout above {NO_CHECKS_GRACE}"]):
+                print(f"WAITING {plain(name)}")
+            return EXIT_WAITING
+        time.sleep(max(0, min(args.interval, args.timeout - (time.monotonic() - start))))
+
+
+def cmd_wait(args: argparse.Namespace) -> int:
+    start = time.monotonic()
+    while True:
+        snap = patiently(lambda: snapshot(args.pr), args, start)
+        elapsed = time.monotonic() - start
+        if snap["pr"]["state"] == "MERGED":
+            return wait_for_base(snap, args, start)
         blockers, waiting, _ = evaluate(snap, args)
         failed = any(re.match(r"failed checks|a check failed|the PR is|conflicts with", b) for b in blockers)
         unregistered = not snap["checks"] and not args.allow_no_checks and elapsed < NO_CHECKS_GRACE
@@ -495,6 +588,35 @@ def cmd_merge(args: argparse.Namespace) -> int:
     return EXIT_WAITING
 
 
+def remove_worktree(folder: str, primary: str) -> str | None:
+    """Remove a linked worktree that holds nothing of its own; otherwise say why it stays."""
+    path = Path(folder)
+    if redirected := [name for name in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE") if name in os.environ]:
+        return f"{redirected[0]} is set, so git would look at another folder than its worktree {folder}: unset it"
+    if not path.is_dir():
+        return f"the folder of its worktree {folder} is missing: run 'git worktree prune' if it is gone for good"
+    if Path.cwd().resolve().is_relative_to(path.resolve()):
+        return f"this command runs inside its worktree {folder}: run it from {primary}"
+    # git removes ignored files, such as local settings, without a word.
+    status = git("-C", folder, "status", "--porcelain", "-z", "--untracked-files=normal", "--ignored").stdout
+    lines = [line for line in status.split("\0") if line]
+    if any(not line.startswith("!! ") for line in lines):
+        return f"its worktree {folder} has uncommitted changes"
+    # git status says nothing about edits to files marked assume-unchanged (lower case) or skip-worktree (S).
+    marked = [line[2:] for line in git("-C", folder, "ls-files", "-v", "-z").stdout.split("\0") if line and (line[0].islower() or line[0] == "S")]
+    if hidden := [name for name in marked if os.path.lexists(path / name) or re.search("[\ufffd\n]", name)]:  # or a name that was not read exactly
+        return f"its worktree {folder} has files whose changes git was told to ignore: {plain(', '.join(hidden[:5]))}"
+    # Folders end in "/". A file called .venv is not a cache.
+    if own := [name for line in lines if not (name := line[3:]).endswith("/") or name.rstrip("/").rsplit("/", 1)[-1] not in CACHES]:
+        return f"its worktree {folder} has ignored files that would be lost: {plain(', '.join(own[:5]))}{', ...' if len(own) > 5 else ''}"
+    try:
+        git("worktree", "remove", folder)
+    except LandError as error:
+        return f"its worktree {folder} could not be removed: {plain(error)}"
+    print(f"removed worktree {folder}")
+    return None
+
+
 def cmd_cleanup(args: argparse.Namespace) -> int:
     snap = snapshot(args.pr)
     pull = snap["pr"]
@@ -518,7 +640,8 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
     if tip and not contained(tip, pull["headRefOid"]):
         kept = "it has commits that were not in the merged PR"
     elif tip and (linked := [e["worktree"] for e in entries[1:] if e.get("branch") == f"refs/heads/{branch}"]):
-        kept = f"the worktree {linked[0]} uses it"
+        kept = (remove_worktree(linked[0], primary["worktree"]) if args.remove_worktree
+                else f"the worktree {linked[0]} uses it: --remove-worktree removes both")
     if tip and not kept and on == branch:
         if git(*here, "status", "--porcelain").stdout.strip():
             kept = "its checkout has uncommitted changes"
@@ -563,6 +686,8 @@ def main(argv: list[str] | None = None) -> int:
         sub.set_defaults(action=action)
         sub.add_argument("pr", nargs="?", help="PR number, URL or branch (default: the current branch's PR)")
         if name == "cleanup":
+            sub.add_argument("--remove-worktree", action="store_true",
+                             help="also remove the branch's own worktree when nothing in it would be lost")
             continue
         sub.add_argument("--head", required=name == "merge", help="full ID of the commit that was reviewed")
         sub.add_argument("--admin", action="store_true", help="bypass a missing approving review, and nothing else")
