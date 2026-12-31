@@ -215,7 +215,7 @@ def write_state(path: Path, state: dict) -> None:
 # ------------------------------------------------------------------- on the server
 
 SUSPICIOUS = (r'error|exception|fatal|panic|critical|fail|unhandled|traceback|out of memory|segmentation fault|timed out|connection refused|"level": ?[56]0|(^|[^a-z0-9_.-])(err|ftl|crit|emerg)([^a-z0-9_.-]|$)'
-              r'|HTTP/[0-9.]+" 5[0-9][0-9]|"status": ?5[0-9][0-9]')
+              r'|HTTP/[0-9.]+" 5[0-9][0-9]|"(http)?_?status(_?code)?": ?5[0-9][0-9]')
 # How journalctl says it, unless it runs with -q. Log lines start with a time, so none looks like this.
 NO_ACCESS = "^Hint: You are currently not seeing messages|^No journal files were opened due to insufficient permissions"
 INSPECT = ('{"status":{{json .State.Status}},"health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}""{{end}},'
@@ -280,8 +280,9 @@ WARNING = ("warn", "warning", "wrn", "40")
 NOT_ERRORS = re.compile(  # "0 errors", "errors: 0", errorCount=0 and "error":null, but not "TypeError: null is not an object"
     r"""\b(?:0|no|without) (?:\w+ )?(?:errors?|failures?|failed|exceptions?)\b"""
     r"""|\b(?:errors|failures|failed|exceptions)\s*:\s*0(?:\.0+)?(?![\w./])"""
-    r"""|\b(?:err|\w*(?:error|fail|exception)\w*)(?:["']\s*:|["']?\s*=)\s*(?:0(?:\.0+)?(?![\w./])|\[\]|""|''"""
-    r"""|(?:null|none|<?nil>?|false)(?=\W*$|["'\s]*[,;)}\]]|\s+[\w.-]+=))""", re.I)
+    r"""|\b(?:\w*(?:err|errors?|failures?|failed|exceptions?|(?:error|fail|failed|failure|exception)s?_?count)(?:["']\s*:|["']?\s*=)\s*0(?:\.0+)?(?![\w./]))"""
+    r"""|\b(?:\w*(?:err|errors?|failures?|failed|exceptions?)(?:["']\s*:|["']?\s*=)|(?:err|errors?|failures?|failed)\s*:)\s*"""
+    r"""(?:\[\]|""|''|(?:null|none|<?nil>?|false)(?=\W*$|["'\s]*[,;)}\]]|\s+[\w.-]+=))""", re.I)
 SECRETS = [
     (re.compile(r"(://[^\s/:@]*):[^\s/@]+@"), r"\1:***@"),
     (re.compile(r"\b(bearer|basic)\s+[\w.~+/=-]{8,}", re.I), r"\1 ***"),
@@ -317,7 +318,9 @@ def message(line: str) -> str:
             parts.append(part)
     if isinstance(request := data.get("request"), dict):
         parts.append(" ".join(str(request[k]) for k in ("method", "host", "uri") if request.get(k)).split("?")[0])
-    return ": ".join(parts) or line
+    if all(part.startswith("status ") for part in parts):
+        return line  # a number alone does not say what happened
+    return ": ".join(parts)
 
 
 def level_of(line: str) -> str:
@@ -331,7 +334,7 @@ def level_of(line: str) -> str:
 
 
 def is_error(line: str) -> bool:
-    if re.search(r'HTTP/[\d.]+" 5\d\d|"status": ?5\d\d', line):
+    if re.search(r'HTTP/[\d.]+" 5\d\d|"(http)?_?status(_?code)?": ?5\d\d', line, re.I):
         return True
     if level_of(line) in QUIET:
         return False
@@ -340,7 +343,7 @@ def is_error(line: str) -> bool:
 
 def without_numbers(text: str) -> str:
     """Numbers and ids change from line to line. An HTTP error code stays: 403 and 503 are different problems."""
-    text = re.sub(r"\b((?:\w*(?:http|status)\w*(?:/[\d.]+)?|code|error)\W{1,3})([45]\d\d)\b",
+    text = re.sub(r"\b((?:http(?:/[\d.]+)?|httperror|(?:http|response|error)?_?(?:status(?:_?code)?|code)|error)\W{1,3})([45]\d\d)\b",
                   lambda m: m[1] + m[2].translate(str.maketrans("0123456789", "ghijklmnop")), text, flags=re.I)
     text = re.sub(r"\b(?=[a-f-]*\d)[0-9a-f-]{8,}\b", "#", text, flags=re.I)
     return re.sub(r"[0-9]+", "#", text)
@@ -388,7 +391,7 @@ def alike(items: list[dict]) -> list[dict]:
             differ = {n for n, word in enumerate(shape) if word != group["shape"][n]} | group["varies"]
             # Names such as shop1 and shop2 count as the same word above, but are listed too.
             listed = differ | group["listed"].keys() | {n for n, word in enumerate(shape) if words[n] != group["first_words"][n]
-                                                        and re.search(r"[^\W\d_]", word)}
+                                                        and (re.search(r"[^\W\d_]", word) or re.search(r"(?:\d+\.){3}\d", words[n]))}
             full = any(len(seen) == LISTED and words[n] not in seen for n, seen in group["listed"].items())
             if len(differ) <= min(3, sum(bool(re.search(r"\w", word)) for word in shape) // 4) and not full:  # every word is shown: a rare one may matter most
                 group["varies"] |= differ
