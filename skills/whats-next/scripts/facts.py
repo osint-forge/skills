@@ -159,20 +159,22 @@ def other_worktrees(missed: list[str]) -> list[str]:
     """Uncommitted work in the project's other worktrees, and when it last changed: another agent may be on it."""
     here = Path.cwd().resolve()
     blocks = [block.splitlines() for block in run("git", "worktree", "list", "--porcelain").strip().split("\n\n")]
-    folders = [Path(block[0].removeprefix("worktree ")) for block in blocks if "bare" not in block]
+    # "prunable" ones are gone; git would answer for the folder around them.
+    folders = [Path(block[0].removeprefix("worktree ")) for block in blocks
+               if not any(line.split(" ")[0] in ("bare", "prunable") for line in block)]
 
     def look(folder: Path) -> tuple[float, str] | None:
-        if not folder.is_dir() or folder.resolve() == here:
-            return None
         try:
+            if folder.resolve() == here:
+                return None
             status = run("git", "-C", str(folder), "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--branch",
                          "--no-renames", "--untracked-files=all").split("\0")
-        except Unavailable as error:
-            missed.append(f"Worktree {plain(folder)}: {error}")
+        except (Unavailable, OSError) as error:
+            missed.append(f"Worktree {plain(folder)}: {plain(error)}")
             return None
         changed = [entry[3:] for entry in status[1:] if entry]
-        if not changed:
-            return None
+        if not changed or any(name.startswith(".council-inputs") for name in changed):
+            return None  # nothing there, or a copy that council-review made for its reviewers
         times = []
         for name in changed:
             try:

@@ -306,11 +306,16 @@ def test_project(root):
     missed = []
     check("a worktree git cannot read is reported", facts.other_worktrees(missed) == [] and "linked" in "".join(missed), missed)
     (linked / ".git").unlink()
+    missed = []
+    check("a worktree that is gone is left out", facts.other_worktrees(missed) == [] and not missed, missed)
     (linked / "moved").rename(linked / ".git")
+    (linked / ".council-inputs-1").mkdir()
+    (linked / ".council-inputs-1" / "diff.patch").write_text("x", encoding="utf-8")
+    check("a copy made for a council review is not someone's work", facts.other_worktrees([]) == [])
     os.chdir(linked)
     check("the current worktree is not another one", not any("linked" in line for line in facts.other_worktrees([])), facts.other_worktrees([]))
 
-    saved, facts.gh = facts.gh, lambda *args: None if args[0] == "workflow" else [] if args[0] == "run" else ANSWERS[args[:2]]
+    saved, facts.gh = facts.gh, lambda *args: None if args[0] == "workflow" else {("repo", "view"): ANSWERS["repo", "view"]}[args[:2]]
     check("a project without workflows has no failing CI", facts.ci("o/r", []) == [])
     facts.gh = saved
 

@@ -9,9 +9,10 @@ compatibility: Any OS and shell. Python 3.12+ (or uv), git and a signed-in GitHu
 
 `scripts/land.py` (next to this file) decides whether the PR can merge. Run it with
 `uv run` when available, otherwise `python3` (on Windows `python` or `py -3`), from inside
-the PR's checkout (elsewhere, give the PR's full URL; `cleanup` always needs the checkout),
-and quote its path when it contains spaces or backslashes. Never merge another way: it merges
-only the commit you reviewed and checks everything again first.
+the PR's checkout, and quote its path when it contains spaces or backslashes. Without a
+checkout, give the PR's full URL; the script then cannot see unpushed local work, and
+`cleanup` does not run. Never merge another way: it merges only the commit you reviewed and
+checks everything again first.
 
 ## What the request allows
 
@@ -26,8 +27,9 @@ production by hand. Rules from the user or the repository win when they are stri
 
 When the user asked only for the merge ("merge it", or "sure" when you proposed it), they
 agreed to the commit they know about. Still do step 1, and skip steps 2 and 3 only when that
-commit was already reviewed at the depth it needs. If it needs a fix, or the PR has moved to
-another commit, say so and ask before you push or merge anything else.
+commit was already reviewed at the depth it needs. Their answer allows no commit or push: if
+the PR needs a fix, has moved to another commit, or lacks local work that belongs to it, say
+so and ask first.
 
 When something here says to ask, give the PR link, what blocks it and your
 recommendation, then wait. An earlier "sure" about something else is not an answer.
