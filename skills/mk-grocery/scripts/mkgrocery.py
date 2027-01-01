@@ -113,7 +113,7 @@ def words(text: str) -> tuple[str, ...]:
     return tuple(BRANDS.get(w, w) for w in re.findall(r"[a-z]+\.?|\d+(?:\.\d+)?%?", text) if w.strip("."))
 
 
-PACK = re.compile(r"\b(?:1 ?k|1/1)\b")
+PACK = re.compile(r"\b(?:1 ?k|1 ?/ ?1|1 ?(?:kom|kos|pcs|parce))\b")
 # Without "кг" in the name, these are packs of a kilogram too
 PACKED = re.compile(r"\b(?:brasn|seker|sol\b|oriz|griz|jogurt|mlek|kafe|testenin|makaron|deterg|prasok)")
 

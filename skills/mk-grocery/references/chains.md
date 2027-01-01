@@ -15,7 +15,7 @@ prices of every store on their website and update them each working day by 10:00
 | DIM, ZUR | 27, 21 | `admin-ajax.php` of `ceni.zur.mk`, 500 products per page | some letters are broken: `}` is Ќ, `` ` `` is Ж, `£` is Ч |
 | SPAR | 60 | JSON API `api.prod.spar.mk` with search | most of the 75,000 rows are `available: 0`; names use an old keyboard code where `[` is Š, `^` is Č, `@` is Ž, `Q` is Lj and `W` is Nj |
 
-Gifts and vouchers listed for 1 MKD or less are ignored. The whole list of a store is read once and kept for six hours, so a second question does not
+Gifts and vouchers listed for 1 MKD or less are ignored. The whole list of a store is read once and kept for six hours (one hour when incomplete), so a second question does not
 load the sites again. SPAR is searched word by word, because its list is too long to read.
 
 The same product cost the same in two or more stores of a chain in at least 99% of cases, except

@@ -132,7 +132,7 @@ def test_quality():
     check("and several", best("компири 3кг", item("КОМПИР БЕЛ /КГР", 41)) == [("КОМПИР БЕЛ /КГР", 123)] and best("компири 3кг", item("КОМПИР 1КГР. РЕФУС", 41)) != [])
     check("the unit price tells it too", best("кашкавал 400г", item("КАШКАВАЛ МЕШАН ШТЕКА", 440, "1 кг = 440.00")) == [("КАШКАВАЛ МЕШАН ШТЕКА", 176)])
     check("a closed pack is not cut", not best("брашно 500г", item("БРАШНО Т-400 1КГ", 30)) and not best("пелени 7-18кг 60/1", item("ПЕЛЕНИ 7-18КГ 50/1", 30)))
-    check("nor one that only the unit price tells", not best("брашно 500г", item("БРАШНО Т-400", 40, "1 кг = 40.00")) and not best("шеќер 500г", item("ШЕЌЕР КРИСТАЛ 1/1", 40, "1 кг = 40.00"), item("ШЕЌЕР КРИСТАЛ КГ 1/1", 50)))
+    check("nor one that only the unit price tells", not best("брашно 500г", item("БРАШНО Т-400", 40, "1 кг = 40.00")) and not best("шеќер 500г", item("ШЕЌЕР КРИСТАЛ 1/1", 40, "1 кг = 40.00"), *(item(f"ШЕЌЕР КРИСТАЛ КГ {pack}", 50, "1 кг = 50.00") for pack in ("1/1", "1 / 1", "1 КОМ"))))
     shown = g.line(g.find(g.Query("мелено месо 500г"), [item("МЕЛЕНО МЕСО кгр", 389, regular=450, until=SOON)])[0])
     check("it is said", "194.50 MKD" in shown and "389 MKD per kg" in shown and "sold by weight" in shown and "normally 225 MKD" in shown, shown)
     check("a tomato is not ketchup", best("домати 1кг", item("КЕЧАП ДОМАТЕН 1кг", 69), item("ДОМАТ РОЗЕВ 1КГР.", 149)) == [("ДОМАТ РОЗЕВ 1КГР.", 149)])
