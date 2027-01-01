@@ -103,7 +103,8 @@ def words(text: str) -> list[str]:
 
 def size_of(text: str) -> tuple[str, float] | None:
     text = RANGE.sub(" ", re.sub(r"\s+", " ", letters(text)))
-    if m := SIZE.search(text):
+    eggs = "jajc" in text and PIECES.search(text)  # in "10/1 Л" the letter is the class of the eggs
+    if not eggs and (m := SIZE.search(text)):
         unit, factor = UNITS[m[3]]
         amount = float(m[2]) * factor * int(m[1] or 1)
         if m[4] and UNITS[m[5]][0] == unit:
@@ -117,14 +118,16 @@ def size_of(text: str) -> tuple[str, float] | None:
 
 def size_from_unit_price(price: float, unit_price: str) -> tuple[str, float] | None:
     """Without a size in the name, "100 гр = 10.00" tells it. "1 гр = 438" is a mistake of the shop."""
-    text = re.sub(r"[:\s]+", " ", letters(unit_price))
-    m = re.search(r"\b(100|1) ?(kgr|kg|gr|g|ml|lit|l)\.? ?= ?(\d+(?:\.\d+)?)", text)
-    per, unit, value = (m[1], m[2], m[3]) if m else (None, None, None)
-    if not m and (m := re.match(r"(\d+(?:\.\d+)?) (100|1) ?(kgr|kg|gr|g|ml|lit|l)\b", text)):
-        value, per, unit = m[1], m[2], m[3]
-    if not m or not float(value) or (per == "1" and UNITS[unit][1] == 1):
+    text = re.sub(r"[:\s]+", " ", unit_price.lower().translate(LETTERS))
+    if m := re.search(r"\b(100|1) ?(kgr|kg|gr|g|ml|lit|l)\.? ?= ?([\d.,]*\d)", text):
+        per, unit, value = int(m[1]), m[2], number(m[3])
+    elif m := re.match(r"([\d.,]*\d) (100|1) ?(kgr|kg|gr|g|ml|lit|l)\b", text):
+        value, per, unit = number(m[1]), int(m[2]), m[3]
+    else:
         return None
-    amount = price / float(value) * int(per) * UNITS[unit][1]
+    if not value or per * UNITS[unit][1] == 1:
+        return None
+    amount = price / value * per * UNITS[unit][1]
     return (UNITS[unit][0], float(round(amount))) if 5 <= amount <= 50000 else None
 
 
@@ -207,10 +210,10 @@ def table(text: str) -> list[list[str]]:
     return [[untagged(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)] for row in rows]
 
 
-def rows_on(text: str, number_: int) -> list[list[str]]:
+def rows_on(text: str, number_: int, width: int) -> list[list[str]]:
     """Only a first page may be empty, for a store without prices. Later ones would leave products out silently."""
-    rows = table(text)
-    if number_ > 1 and not any(len(row) > 5 for row in rows):
+    rows = [row for row in table(text) if len(row) >= width]
+    if number_ > 1 and not rows:
         raise GroceryError(f"page {number_} of its list has no products")
     return rows
 
@@ -235,17 +238,20 @@ def product(name: str, price: float | None, about: str = "", unit_price: str = "
         if regular > price:
             price, card = regular, price
     item = {"name": name, "price": price, "size": size_of(name) or size_from_unit_price(card or price, unit_price), "about": plain(about).strip("/ ")}
-    if card:
-        item["card_price"] = card
-    elif regular and regular > price:
+    if card or (regular and regular > price):
         dates = re.findall(r"\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]\d{4}", until)
-        item |= {"regular": regular, "until": dates[-1] if dates else ""}
+        item |= {"card_price": card} if card else {"regular": regular}
+        item["until"] = dates[-1] if dates else ""
     return item
 
 
 def today(item: dict) -> dict:
     """A promotion that has ended no longer sets the price, also when the list was saved before."""
-    if item.get("regular") and (age(item["until"]) or 0) > 0:
+    if (age(item.get("until", "")) or 0) <= 0:
+        return item
+    if "card_price" in item:
+        return {k: v for k, v in item.items() if k not in ("card_price", "until")}
+    if "regular" in item:
         return {k: v for k, v in item.items() if k not in ("regular", "until")} | {"price": item["regular"], "ended": [item["price"], item["until"]]}
     return item
 
@@ -267,8 +273,8 @@ def vero_list(store: str) -> dict:
     while number_ < 100:
         text = page(f"{SITES['vero']}{store}_{number_}.html")
         when = when or updated(text)
-        for row in rows_on(text, number_):
-            if len(row) >= 10 and row[3].lower() != "не":
+        for row in rows_on(text, number_, 10):
+            if row[3].lower() != "не":
                 items.append(product(row[0], number(row[1]), row[4], "", number(row[5]), row[8], row[9].split(" - ")[-1]))
         number_ += 1
         if f'"{store}_{number_}.html"' not in text:
@@ -363,8 +369,8 @@ def check_list(chain: str, store: str) -> dict:
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         texts = [first, *pool.map(one, range(2, last + 1))]
     items = []
-    for row in (row for n, text in enumerate(texts, 1) for row in rows_on(text, n)):
-        if len(row) >= 6 and row[4].lower() != "не":
+    for row in (row for n, text in enumerate(texts, 1) for row in rows_on(text, n, 6)):
+        if row[4].lower() != "не":
             row += [""] * 3
             items.append(product(row[0], number(row[6]) or number(row[1]), row[3], row[2], number(row[5]), row[7], row[8].split(" - ")[-1]))
     return {"updated": updated(first), "products": items}
@@ -385,8 +391,8 @@ def zur_list(chain: str, store: str) -> dict:
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         parts = [first, *pool.map(one, range(2, int(first["total_pages"]) + 1))]
     items = []
-    for row in (row for n, part in enumerate(parts, 1) for row in rows_on(part["html"], n)):
-        if len(row) >= 7 and row[5].lower() != "не":
+    for row in (row for n, part in enumerate(parts, 1) for row in rows_on(part["html"], n, 7)):
+        if row[5].lower() != "не":
             row += [""] * 3
             items.append(product(row[1], number(row[2]), row[4], row[3], number(row[6]), row[8], row[9].split(":")[-1]))
     return {"updated": updated(page(SITES[chain])), "products": items}
@@ -403,7 +409,9 @@ def spar_word(word: str) -> str:
     if re.search("[А-Яа-яЃЌЅЏЉЊЈ]", word):
         return word.upper().translate(TO_SPAR)
     word = re.sub("DZH|DŽ|DZ|LJ|NJ|SH|CH|ZH|KJ|GJ", "_", word.upper()).translate(TO_SPAR)
-    return re.sub("[SCZ]", "_", word)
+    word = re.sub("[SCZ]", "_", word)
+    open_ = re.sub("[KG]", "_", word)  # шеќер is also typed "seker", but too few known letters would find everything
+    return open_ if len(open_.replace("_", "")) >= 3 else word
 
 
 def spar_search(store: str, word: str) -> list[dict | None]:
@@ -411,6 +419,8 @@ def spar_search(store: str, word: str) -> list[dict | None]:
     while number_ <= 8:
         query = urllib.parse.urlencode({"search": spar_word(word), "page": number_, "per_page": 500})
         answer = json.loads(fetch(f"{SPAR_API}/{store}/products?{query}"))
+        if number_ > 1 and not answer["data"]:
+            raise GroceryError(f"page {number_} of its search has no products")
         for row in answer["data"]:
             if str(row.get("available")) == "1":
                 item = product(row["name"].translate(SPAR_LETTERS), number(row["sale"]), row.get("category") or "", "", number(row["regular"]),
@@ -432,13 +442,15 @@ LISTS = {"vero": vero_list, "ramstore": ramstore_list, "kam": kam_list,
 
 
 def town_of(store: dict) -> str:
-    """The chains rarely name the town: a Skopje store is usually called after its part of the city."""
-    text = f"{store.get('town', '')} {store['name']} {store.get('address', '')}"
-    have = " " + " ".join(words(text)) + " "
-    for town in TOWNS:
-        if f" {' '.join(words(town.replace('_', ' ')))} " in have:
-            return town.replace("_", " ").title()
-    return "Скопје" if any(f" {' '.join(words(area.replace('_', ' ')))} " in have for area in SKOPJE) else ""
+    """The chains rarely name the town: a Skopje store is usually called after its part of the city. A street comes last."""
+    for text in (store.get("town", ""), store["name"], store.get("address", "")):
+        have = f" {' '.join(words(text))} "
+        for town in TOWNS:
+            if f" {' '.join(words(town.replace('_', ' ')))} " in have:
+                return town.replace("_", " ").title()
+        if any(f" {' '.join(words(area.replace('_', ' ')))} " in have for area in SKOPJE):
+            return "Скопје"
+    return ""
 
 
 def stores_of(chain: str, fresh: bool) -> list[dict]:
@@ -452,10 +464,16 @@ def stores_of(chain: str, fresh: bool) -> list[dict]:
 
 
 def near(stores: list[dict], text: str) -> list[dict]:
-    def fits(store: dict, part: str) -> bool:
+    """A town means the stores in it, not a street such as Климент Охридски. Anything else may be a part of a name or address."""
+    towns = [words(town.replace("_", " ")) for town in (*TOWNS, "скопје")]
+
+    def fits(store: dict, part: list[str]) -> bool:
+        if part in towns:
+            return words(store["town"]) == part
         have = words(f"{store['name']} {store.get('address', '')} {store['town']}")
-        return all(any(h.startswith(w) for h in have) for w in words(part))
-    return [store for part in text.split(",") if words(part) for store in stores if fits(store, part)]
+        return all(any(h.startswith(w) for h in have) for w in part)
+    found = [store for part in text.split(",") if words(part) for store in stores if fits(store, words(part))]
+    return list({store["id"]: store for store in found}.values())
 
 
 def candidates(chain: str, args) -> list[dict]:
@@ -506,17 +524,23 @@ def load(chain: str, queries: list["Query"], args) -> dict:
 
 # --- matching -----------------------------------------------------------------------------
 
+def both_ends(m: re.Match) -> str:
+    """Diapers for 7-18 kg: both numbers have to be in the name."""
+    return " ".join(re.findall(r"\d+(?:\.\d+)?", m[0])) + " "
+
+
 class Query:
     def __init__(self, text: str):
         self.text = plain(text)
         rest = re.sub(r"^\s*(\d{1,2})\s*[xх×]\s+(?=\D)", lambda m: setattr(self, "count", int(m[1])) or "", self.text, flags=re.I)
         self.count = getattr(self, "count", 1)
+        rest = re.sub(r"(?<=\d)\s*[-‐-―−]\s*(?=\d)", "-", rest)
         self.about = "~" in rest
         rest = rest.replace("~", " ")
         self.without = [w for part in re.findall(r"(?:^|\s)-([^\s-]\S*)", rest) for w in words(part)]
         rest = re.sub(r"(?:^|\s)-[^\s-]\S*", " ", rest)
         self.size = size_of(rest)
-        self.words = [w.rstrip(".") for w in words(PIECES.sub(" ", SIZE.sub(" ", letters(rest))))]
+        self.words = [w.rstrip(".") for w in words(PIECES.sub(" ", SIZE.sub(" ", RANGE.sub(both_ends, letters(rest)))))]
         if not self.words or not self.count:
             raise GroceryError(f"\"{self.text}\" names no product")
         named = [w for w in re.findall(r"[^\W\d_]+", rest) if len(w) > 1 and words(w) and words(w)[0] in self.words]
@@ -596,7 +620,7 @@ def line(item: dict) -> str:
     if item.get("ended"):
         notes.append(f"the promotion to {money(item['ended'][0])} ended on {item['ended'][1]}")
     if item.get("card_price"):
-        notes.append(f"{money(item['card_price'])} with the shop's card or points")
+        notes.append(f"{money(item['card_price'])} with the shop's card or points" + (f", until {item['until']}" if item["until"] else ""))
     unit = ""
     if item["size"]:
         unit = f", {money(round(per_unit(item), 1))} per {({'g': 'kg', 'ml': 'l', 'pcs': 'piece'})[item['size'][0]]}"

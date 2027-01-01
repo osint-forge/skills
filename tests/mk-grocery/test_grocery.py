@@ -96,9 +96,10 @@ def fake_fetch(url, data=None, kind=""):
         if not query:
             return json.dumps({"data": [{"id": 1, "name": "SPAR M.1 [tip", "city": "Stip", "active": True, "updated_at": DAY.isoformat()}]}).encode()
         row = {"id": 0, "category": "", "unit": "1", "regular": "70", "action": "", "date": "-"}
-        return json.dumps({"data": [row | {"name": "^OKOLADNO MLEKO 1L", "sale": "50", "available": "1"}, row | {"name": "MLEKO 1L DUKAT", "sale": "70", "available": "1"},
-                                    row | {"name": "SIREWE 1KG", "sale": "300", "available": "1"}, row | {"name": "TWIX 50G", "sale": "30", "available": "1"},
-                                    row | {"name": "MLEKO 1L NEMA", "sale": "9", "available": "0"}], "meta": {"last_page": 1}}).replace('"id": 0', '"id": %d').__mod__(tuple(range(5))).encode()
+        goods = [("^OKOLADNO MLEKO 1L", "50", "1"), ("MLEKO 1L DUKAT", "70", "1"), ("MLEKO 1L NEMA", "9", "0"), ("SIREWE 1KG", "300", "1"), ("TWIX 50G", "30", "1"), ("[E]ER 1KG", "46", "1")]
+        pattern = re.escape(query["search"]).replace("_", ".")
+        return json.dumps({"data": [row | {"id": n, "name": name, "sale": sale, "available": there} for n, (name, sale, there) in enumerate(goods)
+                                    if re.search(pattern, name)], "meta": {"last_page": 1}}).encode()
     raise g.GroceryError(f"HTTP 503 from {parts.hostname}")
 
 
@@ -115,20 +116,26 @@ def run(*argv):
 def test_text():
     for text, size in {"МЛЕКО 1Л": ("ml", 1000), "СОК 0,25л": ("ml", 250), "ПИВО 6x0.5Л": ("ml", 3000), "МИЛКФРИШ 4х100гр": ("g", 400), "400g+80g": ("g", 480),
                        "ЈАЈЦА 10/1 М": ("pcs", 10), "ПЕЛЕНИ 7-18КГ 60/1": ("pcs", 60), "ПЕЛЕНИ 7-18 КГ/16ПАР.": ("pcs", 16), "ПЕЛЕНИ 7–18КГ 60/1": ("pcs", 60), "ПЕЛЕНИ 7  -  18 КГ 50/1": ("pcs", 50), "БАНАНИ ЗРЕЛИ КГ": ("g", 1000),
-                       "БАНАНИ кгр РЕФУС": ("g", 1000), "МЛЕКО 2.8% 1л": ("ml", 1000), "WC 1/1": None, "ТОРТА 350": None, "ГОЛЕМ ЛЕБ": None}.items():
+                       "БАНАНИ кгр РЕФУС": ("g", 1000), "МЛЕКО 2.8% 1л": ("ml", 1000), "ЈАЈЦА 10/1 Л": ("pcs", 10), "КОКТА 6/1Л": ("ml", 6000), "WC 1/1": None, "ТОРТА 350": None, "ГОЛЕМ ЛЕБ": None}.items():
         check(f"size of {text}", g.size_of(text) == size, g.size_of(text))
     for text, value in {"1299": 1299, "12.50": 12.5, "12,50 ден.": 12.5, "1,140ден.": 1140, "1.299,00": 1299, "1,299.00": 1299, "1 299,00": 1299, "16999.00": 16999, "129.00 -30.27%": 129, "": None}.items():
         check(f"the price {text}", g.number(text) == value, g.number(text))
     check("a unit price tells the size", g.size_from_unit_price(25, "100 гр = 10.00 ден.") == ("g", 250) and g.size_from_unit_price(47, "4.70 100 МЛ") == ("ml", 1000)
           and g.size_from_unit_price(142, "1КГР = 142.00 ден.") == ("g", 1000))
+    check("also above a thousand", g.size_from_unit_price(45.6, "1 кг = 1,140 ден.") == ("g", 40), g.size_from_unit_price(45.6, "1 кг = 1,140 ден."))
     check("a wrong unit price does not", g.size_from_unit_price(43, "1 гр = 438.00") is None and g.size_from_unit_price(43, "945 ден/парче") is None)
     check("both alphabets are the same", g.words("Шеќер Ѓорче љубов") == g.words("Šeḱer Ǵorče ljubov") == g.words("sheker gorche ljubov"), (g.words("Шеќер Ѓорче љубов"), g.words("sheker gorche ljubov")))
     q = g.Query("2x млеко 1л -чоколадно")
     check("an item is read", (q.count, q.words, q.without, q.size) == (2, ["mleko"], ["cokoladno"], ("ml", 1000)), vars(q))
     check("a fat percentage is a word, not a size", g.Query("млеко 2.8% 1л").words == ["mleko", "2.8%"])
+    for text in ("пелени 7-18кг 60/1", "пелени 7 -18 кг 60/1", "пелени 7–18кг 60/1"):
+        q = g.Query(text)
+        check(f"both weights count in {text}", q.words == ["peleni", "7", "18"] and not q.without and q.size == ("pcs", 60)
+              and g.match(q, g.product("ПЕЛЕНИ 7-18КГ 60/1", 900)) == 2 and g.match(q, g.product("ПЕЛЕНИ 7-12КГ 60/1", 800)) == 0, vars(q))
     check("an item without a product is refused", "names no product" in refused(lambda: g.Query("2x 1л")))
-    check("SPAR's keyboard code", g.spar_word("кашкавал") == "KA[KAVAL" and g.spar_word("čokolado") == "^OKOLADO" and g.spar_word("cokolado") == "_OKOLADO" and g.spar_word("џем") == "XEM"
-          and g.spar_word("džem") == g.spar_word("dzhem") == "_EM" and g.spar_word("gjubre") == "_UBRE", g.spar_word("cokolado"))
+    check("SPAR's keyboard code", g.spar_word("кашкавал") == "KA[KAVAL" and g.spar_word("čokolado") == "^O_OLADO" and g.spar_word("cokolado") == "_O_OLADO" and g.spar_word("џем") == "XEM"
+          and g.spar_word("džem") == g.spar_word("dzhem") == "_EM" and g.spar_word("gjubre") == "_UBRE"
+          and g.spar_word("sheker") == g.spar_word("seker") == "_E_ER" and g.spar_word("kok") == "KOK" and g.spar_word("шеќер") == "[E]ER", g.spar_word("cokolado"))
 
     def item(name, price=50, about=""):
         return g.product(name, price, about)
@@ -145,6 +152,7 @@ def test_text():
     check("without a size the product named first wins", first["name"] == "БАНАНИ КГ", first)
     card = g.product("ВИНО 1Л", 199, "", "", 289, "ЛОЈАЛНОСТ")
     check("a card price is not the price", card["price"] == 289 and card["card_price"] == 199 and "regular" not in card, card)
+    check("an ended card price is not shown", "card_price" in card | g.today(card | {"until": SOON}) and "card_price" not in g.today(card | {"until": PAST}) and g.today(card | {"until": PAST})["price"] == 289)
     check("a card price alone is not used", g.product("ВИНО 1Л", 199, promo="ЛОЈАЛНОСТ") is None)
     check("a gift is not a product", g.product("ГРАТИС ТОПКА", 1) is None)
 
@@ -183,9 +191,13 @@ def test_chains():
     check("loose goods have a price per kilogram", "КАШКАВАЛ рефус (1 kg, 400 MKD per kg)" in out, out)
     code, out = run("search", "млеко", "--chains", "vero", "--store", "vero:7")
     check("an unknown store is said", code == 1 and "no store 7" in out, out)
-    for text in ("сирење 1кг", "sirenje 1kg", "twix 50g"):
+    for text in ("сирење 1кг", "sirenje 1kg", "twix 50g", "sheker 1kg", "шеќер 1кг", "mleko 1l -cokoladno"):
         code, out = run("search", text, "--chains", "spar")
         check(f"SPAR's other letters, {text}", "1 found" in out, out)
+    shops = [{"id": "1", "name": "А", "address": "Климент Охридски 5", "town": "Скопје"}, {"id": "2", "name": "Б", "address": "", "town": "Охрид"}]
+    check("a town is not a street", [s["id"] for s in g.near(shops, "Охрид")] == ["2"] and [s["id"] for s in g.near(shops, "Климент")] == ["1"])
+    check("a store is listed once", [s["id"] for s in g.near(shops, "Климент, Скопје, Охрид")] == ["1", "2"])
+    check("the name says more than the street", g.town_of({"name": "Аеродром", "address": "ул. Велес 3"}) == "Скопје" and g.town_of({"name": "ВЕРО 3", "address": "Ул. Видое – Тетово"}) == "Тетово")
     check("how many products to show is not a store", "100" not in run("stores", "--chains", "stokomak")[1])
     code, out = run("search", "млеко", "1л", "--near", "Штип", "--chains", "ramstore")
     check("a store without prices is replaced and named", code == 0 and "49 MKD  МЛЕКО КОРАБ" in out and "РАМСТОРE ШТИП publishes no prices" in out, out)
@@ -224,6 +236,10 @@ def test_changed():
     g.fetch = lambda url, data=None, kind="": whole(url, data, kind) if "_2" not in url else b"<html>new design</html>"
     code, out = run("search", "млеко", "--chains", "vero", "--fresh")
     check("also when only a later page is broken", code == 1 and "page 2 of its list has no products" in out, out)
+    empty = {"data": [], "meta": {"last_page": 3}}
+    first = {"data": [{"id": 1, "name": "MLEKO 1L", "sale": "9", "regular": "9", "available": "1"}], "meta": {"last_page": 3}}
+    g.fetch = lambda url, data=None, kind="": whole(url, data, kind) if "products" not in url else json.dumps(first if "page=1&" in url else empty).encode()
+    check("also in SPAR's search", "page 2 of its search" in run("search", "млеко", "--chains", "spar", "--fresh")[1])
     g.fetch = lambda url, data=None, kind="": b"<html>"
     check("also in the API", "has changed" in run("search", "млеко", "--chains", "spar", "--fresh")[1])
     g.fetch = lambda url, data=None, kind="": json.dumps({"data": [{"id": 1, "name": None, "city": None, "active": True}]}).encode() if "spar" in url else whole(url, data, kind)

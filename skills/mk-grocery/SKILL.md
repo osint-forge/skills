@@ -28,8 +28,9 @@ prices: then another store of the chain is used, and you say so if you recommend
 
 ## 2. One product
 
-`search` shows the best matches per chain: the cheapest first when you give a size, otherwise
-the cheapest per kilogram or litre.
+`search` shows the best matches per chain. With an exact size the cheapest comes first. With `~`
+or without a size it is the cheapest per kilogram or litre, and without a size the products whose
+name starts with your word come before the others. `--sort price` or `--sort unit` sorts by that alone.
 
 - Write the words in Macedonian, as on the shelf: `млеко`, not `milk`. Cyrillic and
   Latin both work.
