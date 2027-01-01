@@ -31,8 +31,8 @@ prices: then another store of the chain is used, and you say so if you recommend
 `search` shows the best matches per chain: the cheapest first when you give a size, otherwise
 the cheapest per kilogram or litre.
 
-- Write the words in Macedonian, as on the shelf: `млеко`, not `milk`. Cyrillic is best, because
-  plain Latin cannot tell ш from с. Brands work in both.
+- Write the words in Macedonian, as on the shelf: `млеко`, not `milk`. Cyrillic and
+  Latin both work.
 - Use few words: names are short and abbreviated, so `кафе 200г` finds more than `мелено кафе 200г`.
 - Sizes: `1л`, `500г`, `10/1` (ten pieces), or `~400г` for anything within a quarter of it. Many
   packs are a little smaller than the round number, such as 900 g of sugar: `~` finds them too.
@@ -55,7 +55,7 @@ with milk. Exclude those words or make the item more specific, and run it again 
 line is what the user would put in the cart. It takes a second, because the lists are saved.
 
 An item that a chain does not have makes its total look low. Compare totals only between
-chains with the same number of items found, or add what the missing ones cost elsewhere.
+chains that have the same items, or add what the missing ones cost elsewhere: the output shows it.
 
 ## 4. Answer
 
@@ -63,8 +63,8 @@ chains with the same number of items found, or add what the missing ones cost el
 - Mention two shops only when the saving is worth a second trip, and say what to buy where.
 - List the products behind the total, with the pack size and price.
 - Say which items were not found, which chains were not compared and why.
-- Name the date of the lists. Say so when one is marked OLD or a promotion has ENDED, since the
-  shelf price may differ. Prices with the shop's card are shown apart and are not in the totals.
+- Name the date of the lists. Say so when one is marked OLD. A promotion that has ended
+  is counted at the normal price. Prices with the shop's card are shown apart and are not in the totals.
 - Link the price lists of the shops you recommend.
 - Do not claim that a product is in stock: the lists say what a store sells, not what is on the shelf.
 
