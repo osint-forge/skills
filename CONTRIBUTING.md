@@ -1,8 +1,8 @@
 # Contributing
 
 This repository is a collection of agent skills for developers anywhere, alongside
-skills for local services and shopping in North Macedonia. A skill must be useful on its own and live entirely under
-`skills/<name>/`.
+skills for local services and shopping in North Macedonia. A skill must be useful on its
+own and live entirely under `skills/<name>/`.
 
 ## Adding a skill
 
