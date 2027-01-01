@@ -3,6 +3,7 @@
 # requires-python = ">=3.13"
 # ///
 """Offline tests: every site is a fake. Run: python3 -B tests/mk-grocery/test_grocery.py"""
+import argparse
 import contextlib
 import importlib.util
 import io
@@ -23,6 +24,7 @@ spec = importlib.util.spec_from_file_location("mkgrocery", ROOT / "skills/mk-gro
 g = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(g)
 REAL_FETCH = g.fetch
+g.FULL_LIST = 200  # the fake lists are short
 fails = 0
 
 
@@ -119,6 +121,96 @@ def run(*argv):
     return code, out.getvalue() + err.getvalue()
 
 
+def test_quality():
+    def item(name, price, unit_price="", **more):
+        return g.product(name, price, unit_price=unit_price, **more)
+
+    def best(text, *items):
+        return [(i["name"], i["price"]) for i in g.find(g.Query(text), list(items)) if i["match"] == "ok"]
+    mince = item("МЕЛЕНО МЕСО СВЕЖО кгр", 389)
+    check("a part of a kilogram", best("мелено месо 500г", mince) == [("МЕЛЕНО МЕСО СВЕЖО кгр", 194.5)], best("мелено месо 500г", mince))
+    check("and several", best("компири 3кг", item("КОМПИР БЕЛ /КГР", 41)) == [("КОМПИР БЕЛ /КГР", 123)] and best("компири 3кг", item("КОМПИР 1КГР. РЕФУС", 41)) != [])
+    check("the unit price tells it too", best("кашкавал 400г", item("КАШКАВАЛ МЕШАН ШТЕКА", 440, "1 кг = 440.00")) == [("КАШКАВАЛ МЕШАН ШТЕКА", 176)])
+    check("a closed pack is not cut", not best("брашно 500г", item("БРАШНО Т-400 1КГ", 30)) and not best("пелени 7-18кг 60/1", item("ПЕЛЕНИ 7-18КГ 50/1", 30)))
+    check("nor one that only the unit price tells", not best("брашно 500г", item("БРАШНО Т-400", 40, "1 кг = 40.00")) and not best("шеќер 500г", item("ШЕЌЕР КРИСТАЛ 1/1", 40, "1 кг = 40.00"), *(item(f"ШЕЌЕР КРИСТАЛ КГ {pack}", 50, "1 кг = 50.00") for pack in ("1/1", "1 / 1", "1 КОМ"))))
+    shown = g.line(g.find(g.Query("мелено месо 500г"), [item("МЕЛЕНО МЕСО кгр", 389, regular=450, until=SOON)])[0])
+    check("it is said", "194.50 MKD" in shown and "389 MKD per kg" in shown and "sold by weight" in shown and "normally 225 MKD" in shown, shown)
+    check("a tomato is not ketchup", best("домати 1кг", item("КЕЧАП ДОМАТЕН 1кг", 69), item("ДОМАТ РОЗЕВ 1КГР.", 149)) == [("ДОМАТ РОЗЕВ 1КГР.", 149)])
+    check("endings still match", all(best(q, item(n, 50)) for q, n in (("банани 1кг", "БАНАНА 1КГ"), ("сирење кравјо 1кг", "СИРЕЊЕ КРАВЈИ КГ"), ("јајца 10/1", "ЈАЈЦАКАМКО Л 10/1"), ("филе 1кг", "ПИЛЕШКИ ФИЛЕТИ 1КГ"))))
+    check("leaving out also takes related words", not best("млеко 1л -чоколадо", item("МЛЕКО ЧОКОЛАДНО 1Л", 40)))
+    butter = best("путер 250г", item("КОЛАЧИ ВИЕНА ПУТЕР 250ГР", 49), item("ТОРТИ СО ПУТЕР 250Г", 40), item("ПУТЕР БИМИЛК 250Г", 190))
+    check("cookies with butter do not count as butter", butter == [("ПУТЕР БИМИЛК 250Г", 190)], butter)
+    check("cheese for a pizza is cheese", best("кашкавал 400г", item("КАШКАВАЛ ЗА ПИЦА 400Г", 150)) == [("КАШКАВАЛ ЗА ПИЦА 400Г", 150)])
+    check("a comma separates whole items only", [g.split_list(t) for t in ("млеко 1л, леб 500г", "млеко, 1л", "млеко 1л, -чоколадно", "млеко 3,2% 1л")]
+          == [["млеко 1л", "леб 500г"], ["млеко, 1л"], ["млеко 1л, -чоколадно"], ["млеко 3,2% 1л"]])
+    check("and are marked when nothing else is there", "CHECK" in g.line(g.find(g.Query("путер 250г"), [item("КОЛАЧИ ПУТЕР 250ГР", 49)])[0])
+          and "CHECK" not in g.line(g.find(g.Query("колачи путер 250г"), [item("КОЛАЧИ ПУТЕР 250ГР", 49)])[0]))
+    check("a brand in both alphabets", best("coca cola 2л", item("КОКА КОЛА 2Л", 92)) and best("кока кола 2л", item("COCA COLA 2L", 92)))
+    check("SPAR is asked for the clearest word first", g.Query("coca cola zero 1.5l").clearest == ["koka", "kola", "zero", "coca", "cola"], g.Query("coca cola zero 1.5l").clearest)
+    search, tried = g.spar_search, []
+
+    def crowded(store, word):
+        tried.append(word)
+        if word != "zero":
+            raise g.TooMany
+        return [item("KOKA KOLA ZERO 1.5L", 70) | {"id": 1}]
+    g.spar_search = crowded
+    code, out = run("search", "coca cola zero 1.5l", "--chains", "spar", "--fresh")
+    check("and for the next one when there are too many", code == 0 and tried == ["koka", "kola", "zero"] and "KOKA KOLA ZERO" in out, (tried, out))
+    tried.clear()
+    check("or it says so, and asks for each word once", "too many" in run("basket", "coca cola 1l", "coca cola 2l", "--chains", "spar", "--fresh")[1] and tried == ["koka", "kola", "coca"], tried)
+    tried.clear()
+    run("search", "coca cola", "--chains", "spar")
+    check("too many is remembered", not tried, tried)
+    shelf = {"kola": [item("KOKA KOLA 1L", 60) | {"id": 1}]}
+    g.spar_search = lambda store, word: tried.append(word) or shelf.get(word, [])
+    code, out = run("basket", "coca cola 1l", "KOLA 1L", "kola 1l", "--chains", "spar", "--fresh")
+    check("nothing found: the next word is asked, and each only once", code == 0 and "for 3 of 3" in out and tried == ["koka", "kola"], (tried, out))
+    tried.clear()
+    run("search", "heineken", "--chains", "spar", "--fresh")
+    check("the other spelling is asked last", tried == ["hajneken", "heineken"], tried)
+    g.spar_search = search
+
+
+def test_short_lists():
+    whole, sizes = g.LISTS["vero"], {"89": 5, "94": 250}
+    g.LISTS["vero"] = lambda store: read.append(store) or {"updated": "", "products": [g.product(f"МЛЕКО {n} 1Л", 50 + n) for n in range(sizes[store])]}
+    read = []
+    code, out = run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово", "--store", "vero:89", "--fresh")
+    check("a short list is said", code == 0 and "only 5 products, so most of what it sells is missing" in out, out)
+    code, out = run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово", "--fresh")
+    check("a full list of another store is better", "Vero, ВЕРО 3" in out and "ВЕРО 1 publishes no full list" in out and "only" not in out, out)
+    read.clear()
+    run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово")
+    check("a short list is remembered too", not read, read)
+    out = run("search", "млеко 1л", "--chains", "vero", "--store", "vero:89", "--json")[1]
+    check("JSON says it too", json.loads(out)["stores"]["vero"]["only_products"] == 5
+          and json.loads(run("basket", "млеко 1л", "--chains", "vero", "--store", "vero:89", "--json")[1])["chains"][0]["only_products"] == 5, out)
+    stores_of, g.stores_of = g.stores_of, lambda chain, fresh: [{"id": str(n), "name": f"ВЕРО {n}", "town": "Скопје" if n < 20 else "Тетово"} for n in range(25)]
+    ids = [s["id"] for s in g.candidates("vero", argparse.Namespace(store=[], near="Тетово", fresh=False))]
+    check("every store in the town comes before another town", ids == ["20", "21", "22", "23", "24", "0", "1", "2"], ids)
+    g.stores_of = stores_of
+    del sizes["94"]
+
+    def broken(store):
+        if store not in sizes:
+            raise failure
+        return short(store)
+    short, g.LISTS["vero"], failure = g.LISTS["vero"], broken, ValueError("not JSON")
+    code, out = run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово", "--fresh")
+    check("nor does an unreadable one", code == 0 and "only 5 products" in out, out)
+    failure = g.GroceryError("HTTP 503")
+    code, out = run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово", "--fresh")
+    check("a failing store does not lose a short list", code == 0 and "Vero, ВЕРО 1" in out and "only 5 products" in out, out)
+    sizes = {"94": 250}
+    out = run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово", "--fresh")[1]
+    check("a store that failed is not called empty", "ВЕРО 1 could not be read (HTTP 503), so this is another store" in out, out)
+    sizes.clear()
+    check("the error is told when nothing is left", "HTTP 503" in run("search", "млеко 1л", "--chains", "vero", "--fresh")[1])
+    g.LISTS["vero"] = whole
+    run("search", "млеко", "--chains", "vero", "--fresh")
+
+
 def test_local():
     everywhere = g.default_chains("Скопје", [])
     check("local chains stay out elsewhere", "elida" in everywhere and not set(g.LOCAL) & set(everywhere) and g.default_chains("", []) == everywhere)
@@ -139,7 +231,7 @@ def test_local():
 def test_text():
     for text, size in {"МЛЕКО 1Л": ("ml", 1000), "СОК 0,25л": ("ml", 250), "ПИВО 6x0.5Л": ("ml", 3000), "МИЛКФРИШ 4х100гр": ("g", 400), "400g+80g": ("g", 480),
                        "ЈАЈЦА 10/1 М": ("pcs", 10), "ПЕЛЕНИ 7-18КГ 60/1": ("pcs", 60), "ПЕЛЕНИ 7-18 КГ/16ПАР.": ("pcs", 16), "ПЕЛЕНИ 7–18КГ 60/1": ("pcs", 60), "ПЕЛЕНИ 7  -  18 КГ 50/1": ("pcs", 50), "БАНАНИ ЗРЕЛИ КГ": ("g", 1000),
-                       "БАНАНИ кгр РЕФУС": ("g", 1000), "МЛЕКО 2.8% 1л": ("ml", 1000), "ЈАЈЦА 10/1 Л": ("pcs", 10), "КОКТА 6/1Л": ("ml", 6000), "МЛЕКО 1/2 Л": ("ml", 500), "КАФЕ 1/4КГ": ("g", 250), "ЛАМПИОНИ 1/2 10ЦМ": None, "WC 1/1": None, "ТОРТА 350": None, "ГОЛЕМ ЛЕБ": None}.items():
+                       "БАНАНИ кгр РЕФУС": ("g", 1000), "МЛЕКО 2.8% 1л": ("ml", 1000), "ЈАЈЦА 10/1 Л": ("pcs", 10), "КОКТА 6/1Л": ("ml", 6000), "МЛЕКО 1/2 Л": ("ml", 500), "КАФЕ 1/4КГ": ("g", 250), "ЛАМПИОНИ 1/2 10ЦМ": None, "КОКА КОЛА 2Х1.250МЛ": ("ml", 2500), "REXONA DEO 48H 50ML": ("ml", 50), "REXONA 48 H 50ML": ("ml", 50), "REXONA 48H50ML": ("ml", 50), "PIVO 6h0.5L": ("ml", 3000), "VODA 6 x 1.5L": ("ml", 9000), "KOKA KOLA 2h1.25L": ("ml", 2500), "WC 1/1": None, "ТОРТА 350": None, "ГОЛЕМ ЛЕБ": None}.items():
         check(f"size of {text}", g.size_of(text) == size, g.size_of(text))
     for text, value in {"1299": 1299, "12.50": 12.5, "12,50 ден.": 12.5, "1,140ден.": 1140, "1.299,00": 1299, "1,299.00": 1299, "1 299,00": 1299, "16999.00": 16999, "129.00 -30.27%": 129, "": None}.items():
         check(f"the price {text}", g.number(text) == value, g.number(text))
@@ -233,7 +325,7 @@ def test_chains():
           and g.town_of({"name": "ВЕРО 5", "address": "ул. Велес 3, Скопје"}) == "Скопје")
     check("how many products to show is not a store", "100" not in run("stores", "--chains", "stokomak")[1])
     code, out = run("search", "млеко", "1л", "--near", "Штип", "--chains", "ramstore")
-    check("a store without prices is replaced and named", code == 0 and "49 MKD  МЛЕКО КОРАБ" in out and "РАМСТОРE ШТИП publishes no prices" in out, out)
+    check("a store without prices is replaced and named", code == 0 and "49 MKD  МЛЕКО КОРАБ" in out and "РАМСТОРE ШТИП publishes no full list" in out, out)
     code, out = run("search", "млеко", "--chains", "ramstore", "--store", "ramstore:ramstore-shtip")
     check("unless the user asked for that one", code == 1 and "the store's list is empty" in out, out)
     check("an unknown chain is refused", run("search", "млеко", "--chains", "lidl")[0] == 2)
@@ -243,9 +335,9 @@ def test_basket():
     args = ("--chains", "vero,ramstore,stokomak", "--near", "Скопје")
     code, out = run("basket", "2x млеко 1л -чоколадно", "леб 500г", "кашкавал 400г", *args)
     check("the chain with most of the list comes first", code == 0 and re.search(r"item\(s\)\n- Vero[^\n]*: 405 MKD for 3 of 3\n", out), out)
-    check("what is missing is named with its price elsewhere", "Stokomak, КАРПОШ 2 (Скопје): 90 MKD for 1 of 3; not found: леб 500г, кашкавал 400г (what other shops have of these costs from 285 MKD)" in out, out)
-    check("two shops", "Two shops: Vero and Stokomak, 375 MKD for 3 of 3, 30 MKD less than Vero alone" in out, out)
-    check("the nearest product is shown for a missing one", "Stokomak: not found; closest: 400 MKD  КАШКАВАЛ рефус" in out, out)
+    check("what is missing is named with its price elsewhere", "Stokomak, КАРПОШ 2 (Скопје): 250 MKD for 2 of 3; not found: леб 500г (what other shops have of these costs from 35 MKD)" in out, out)
+    check("two shops", "Two shops: Vero and Stokomak, 285 MKD for 3 of 3, 120 MKD less than Vero alone" in out, out)
+    check("the nearest product is shown for a missing one", "Ramstore: not found; closest: 49 MKD  МЛЕКО КОРАБ 1Л" in run("basket", "млеко 2л", *args)[1])
     check("an ended promotion counts at the normal price", "35 MKD  ЛЕБ БЕЛ 500ГР" in out and f"the promotion to 30 MKD ended on {PAST}" in out, out)
     check("and is no promotion", "ЛЕБ" not in run("search", "леб", "--promo", "--chains", "vero")[1])
     code, out = run("basket", "млеко 1л", "--json", "--near", "Охрид", "--chains", "vero")
@@ -296,6 +388,8 @@ if __name__ == "__main__":
         test_kam()
         test_chains()
         test_local()
+        test_quality()
+        test_short_lists()
         test_basket()
         test_changed()
     print(f"\n{fails} failure(s)")

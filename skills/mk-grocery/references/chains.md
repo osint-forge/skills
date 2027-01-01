@@ -15,12 +15,13 @@ prices of every store on their website and update them each working day by 10:00
 | DIM, ZUR | 27, 21 | `admin-ajax.php` of `ceni.zur.mk`, 500 products per page | some letters are broken: `}` is Ќ, `` ` `` is Ж, `£` is Ч |
 | SPAR | 60 | JSON API `api.prod.spar.mk` with search | most of the 75,000 rows are `available: 0`; names use an old keyboard code where `[` is Š, `^` is Č, `@` is Ž, `Q` is Lj and `W` is Nj |
 
-Gifts and vouchers listed for 1 MKD or less are ignored. The whole list of a store is read once and kept for six hours, so a second question does not
+Gifts and vouchers listed for 1 MKD or less are ignored. The whole list of a store is read once and kept for six hours (one hour when incomplete), so a second question does not
 load the sites again. SPAR is searched word by word, because its list is too long to read.
 
 The same product cost the same in two or more stores of a chain in at least 99% of cases, except
 in ZUR (95%), Angro Marketing (96%), Futura (96%) and Crvena Ruža (89%). The range differs much more, so the script compares one store per chain. Some
-stores, such as Ramstore in Štip and Strumica, publish an empty list: then another store of the
+stores, such as Ramstore in Štip and Strumica, publish an empty list, and on 2027-01-01 14 of Vero's 17 stores listed
+only what was on promotion. So a list under 1000 products is not trusted: another store of the
 chain is read, and the output says so.
 
 ## Left out

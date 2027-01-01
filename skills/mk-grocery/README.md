@@ -45,9 +45,9 @@ Or copy this directory into your agent's skills folder, for example
 | `elida.proverkanaceni.mk`, `elida.com.mk` | Elida and the addresses of its stores |
 | `angromarketing.proverkanaceni.mk`, `futura.proverkanaceni.mk`, `crvenaruza.proverkanaceni.mk` | Angro Marketing, Futura, Crvena Ruža |
 
-Price lists are kept for six hours in the user's cache folder (`mk-grocery`), or in the folder
-that `MK_GROCERY_CACHE` names. Your shopping list stays on your computer, except that SPAR's
-site is searched for the main word of each item.
+Price lists are kept for six hours (incomplete ones for one hour) in the user's cache folder
+(`mk-grocery`), or in the folder that `MK_GROCERY_CACHE` names. Your shopping list stays on
+your computer, except that SPAR's site is searched for one or more words of each item.
 
 ## Development
 
