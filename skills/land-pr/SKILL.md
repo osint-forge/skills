@@ -75,7 +75,8 @@ needs a council and the skill is not installed, ask.
 Check each finding, failed check and open thread against the code. Fix the real ones
 with the smallest change, run the covering checks, commit and push. Decline the rest with
 a reason in your report. For a failed check, read its log first; rerun it only when the
-log shows a cause outside the change, and once at most.
+log shows a cause outside the change, and once at most. A job that never started for lack of a
+runner has no log: the script says so and gives the command to rerun it.
 
 Review again whatever you changed: read the new diff yourself, and repeat the full review
 only when a fix changed behavior in a risky area. After three rounds, or when fixes make

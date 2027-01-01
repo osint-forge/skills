@@ -96,6 +96,7 @@ class FakeGitHub:
         self.commits = {}  # check runs of commits on main; a list of lists is one answer per poll
         self.tip = "b" * 40
         self.relation = "ahead"
+        self.annotations = None
 
     def __call__(self, *args):
         if args[:2] == ("pr", "view"):
@@ -129,6 +130,10 @@ class FakeGitHub:
             if self.classic is None:
                 raise land.LandError(f"gh api failed: {self.classic_error}")
             return json.dumps(self.classic)
+        if args[-1].endswith("/check-runs/22/annotations"):
+            if self.annotations is None:
+                raise land.LandError("gh api failed: HTTP 403")
+            return json.dumps([{"message": self.annotations}])
         raise AssertionError(args)
 
 
@@ -360,6 +365,17 @@ def test_wait_after_merge():
           {merge: [[cancelled, check_run("Lint", "COMPLETED", "FAILURE")]]}, tip=newer)
     after("cancelled checks that never ran again are not a pass", 1, "not run again on main",
           {merge: [[cancelled]], newer: [[lint]]}, tip=newer)
+    lost = cancelled | {"link": "https://github.com/o/r/actions/runs/11/job/22"}
+    message = "The job was not acquired by Runner of type hosted even after multiple attempts"
+    after("a job without a runner is explained after the merge", 1, "no runner was free, so it never started. Rerun it: gh run rerun 11 --failed -R ", {merge: [[lost]]}, annotations=message)
+    for name, notes in (("another reason", "The run was canceled by @me."), ("annotations that cannot be read", None)):
+        hub = FakeGitHub()
+        hub.runs, hub.annotations = [lost], notes
+        code, out = call(hub, "status", "7", "--admin")
+        check(f"no such hint for {name}", code == 1 and "FAILED Test" in out and "no runner" not in out, (code, out))
+    hub.annotations = message
+    code, out = call(hub, "status", "7", "--admin")
+    check("a job without a runner is explained on the PR", code == 1 and "gh run rerun 11 --failed" in out, (code, out))
     after("checks cancelled by hand are a failure", 1, "(cancelled)", {merge: [[cancelled]]})
     after("a rewritten base branch is not followed", 1, "(cancelled)", {merge: [[cancelled]]}, tip=newer, relation="diverged")
     after("a base branch without checks is not a pass", 1, "NO CHECKS ran on main", {merge: [[]]})
