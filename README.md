@@ -1,9 +1,10 @@
-# Macedonian skills
+# Agent skills for developers
 
-A collection of agent skills for North Macedonia, built for the Macedonian developer
-community: developer tooling, local services, and shopping. Each skill is self-contained
-under `skills/<name>/` and follows the [Agent Skills](https://agentskills.io/specification)
-format, so it works in any agent that supports skills.
+Agent skills for everyday development work: reviewing and merging pull requests, deciding
+what to do next and checking production. There is also one for shopping in North Macedonia.
+Each skill is self-contained under `skills/<name>/` and follows the
+[Agent Skills](https://agentskills.io/specification) format, so it works in any agent that
+supports skills.
 
 ## Skills
 

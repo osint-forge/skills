@@ -1,9 +1,8 @@
 # Contributing
 
-This repository is a collection of agent skills for North Macedonia, focused on
-developer tooling for the Macedonian developer community, alongside local services
-and shopping. A skill must be useful on its own and live entirely under
-`skills/<name>/`.
+This repository is a collection of agent skills for developers anywhere, alongside
+skills for local services and shopping in North Macedonia. A skill must be useful on its
+own and live entirely under `skills/<name>/`.
 
 ## Adding a skill
 
@@ -15,7 +14,8 @@ and shopping. A skill must be useful on its own and live entirely under
    `scripts/`, and templates or fixtures in `assets/`.
 4. Add offline tests under `tests/<name>/`. The root runner discovers them
    automatically.
-5. Add a row for the skill to the table in the root `README.md`.
+5. Add a row for the skill to the table in the root `README.md`, with one or two phrases
+   that trigger it.
 6. Run `uv run tests/run_all.py` and open a PR.
 
 Minimal layout:
