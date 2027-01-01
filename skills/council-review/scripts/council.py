@@ -874,6 +874,16 @@ QUOTA_RE = re.compile(r"\bquota (?:reached|exceeded)\b|\bexceeded your (?:\w+ )?
 RESETS_RE = re.compile(r"\bresets in ((?:\d+[dhms])+)", re.I)
 
 
+def reported_error(records: list[dict]) -> str:
+    """The last error a CLI put in its JSON output: Codex does, and its stderr may hold only a warning."""
+    for record in reversed(records):
+        if record.get("type") in ("error", "turn.failed"):
+            message = table(record, "error").get("message") or record.get("message")
+            if isinstance(message, str) and message.strip():
+                return " ".join(message.split())[:200]
+    return ""
+
+
 def quota_error(line: str, now: datetime) -> tuple[str, str | None] | None:
     """(message, reset time or None) when a CLI's last stderr line says its quota ran out."""
     if not QUOTA_RE.search(line):
@@ -1032,10 +1042,15 @@ def run_member(
     elif code != 0:
         result["status"], result["error"] = "error", f"exit {code}; see {stderr_path.name}"
         tail = [line.strip() for line in read_text(stderr_path).splitlines() if line.strip()]
-        if tail:
+        reported = reported_error(records)
+        source = stdout_path if reported else stderr_path
+        if reported:
+            result["error"] = f"exit {code}: {reported}; see {source.name}"
+        if tail and not reported:
             result["stderr_tail"] = tail[-1][:200]
-            if quota := quota_error(tail[-1], datetime.now(timezone.utc)):
-                result["error"] = f"{quota[0]}; see {stderr_path.name}"
+        if last := reported or (tail[-1] if tail else ""):
+            if quota := quota_error(last, datetime.now(timezone.utc)):
+                result["error"] = f"{quota[0]}; see {source.name}"
                 if quota[1]:
                     result["quota_resets_at"] = quota[1]
     elif member.get("native"):

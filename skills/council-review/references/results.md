@@ -24,7 +24,8 @@ Per member:
 - `verdict` and `score`, when the member's answer gave them in a form the script parses.
 - `findings`: parsed findings with `severity`, `file`, `line`, `claim` and `fix`.
 - `elapsed_s`: wall time.
-- `error` and, when the CLI exited with an error, `stderr_tail`: the last line of its
+- `error`, with the message from the CLI's JSON output when it has one; otherwise, when the CLI
+  exited with an error, also `stderr_tail`: the last line of its
   stderr, usually the sign-in or model error.
 - `quota_resets_at`: when the member's quota resets (UTC), if it ran out and its CLI says
   when. `--retry-failed` leaves the member out until then.

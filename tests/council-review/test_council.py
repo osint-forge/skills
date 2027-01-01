@@ -522,6 +522,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("quota: other errors are not quota errors",
           not any(council.quota_error(e, now) for e in ("error: model not found", "RESOURCE_EXHAUSTED: server overloaded")))
 
+    refused = "The 'x' model is not supported when using Codex with a ChatGPT account."
+    check("an error in the JSON output is found", council.reported_error([{"type": "turn.started"}, {"type": "error", "message": "first"}, {"type": "turn.failed", "error": {"message": refused}}]) == refused
+          and council.reported_error([{"type": "error", "message": refused}]) == refused)
+    check("no error in the JSON output", council.reported_error([{"type": "turn.completed"}, {"type": "error", "message": 5}, {"type": "turn.failed"}]) == "")
+
     def quota_round(resets: datetime) -> tuple[list[str] | None, str]:
         limited = answer("a", None, status="error", verdict=None) | {"quota_resets_at": resets.isoformat()}
         (fake_out / "round-1" / "results.json").write_text(json.dumps({"round": 1, "head": "h", "results": [
