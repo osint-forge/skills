@@ -91,15 +91,18 @@ def fake_fetch(url, data=None, kind=""):
         if not query:
             return ('<select name="org"><option value="">Одберете маркет</option><option value="2"  >\n 2 КУМАНОВО 2 </option><option value="3">КАРПОШ 2</option></select>'
                     '<select name="perPage"><option value="100">100 / страница</option></select>').encode()
+        if query.get("search"):
+            return b"" if query["search"] != "путер" else "<tr><td>ПУТЕР 250ГР</td><td>189 ден.</td><td></td><td></td><td>Да</td><td></td></tr>".encode()
         rows = [("КАШКАВАЛ рефус", "400 ден.", "1КГР = 400.00 ден."), ("МЛЕКО 1л.", "45 ден.", "")] if query["page"] == "3" else [(n + query["page"], p + " ден.", "") for n, p in FILL[:100]]
         return ('<a href="?page=2&perPage=100"><a href="?page=3&perPage=100">' + "".join(
             f"<tr><td>{n}</td><td>{p}</td><td>{u}</td><td>ОПИС</td><td>Да</td><td>{p}</td></tr>" for n, p, u in rows)).encode()
     if parts.hostname == "ceni.zur.mk" and data:
+        assert data["limit"] >= 100000, "pages of this site repeat products"
         rows = [("`ИТО ШЕ}ЕР 1КГ", "55.00", "60.00")] + [(n, p, p) for n, p in FILL]
         body = "".join(f"<tr><td>1</td><td>{n}</td><td>{p}</td><td></td><td>/</td><td>Да</td><td>{r}</td><td></td><td>Промоција</td><td>Важи до:<br>06.01.2099</td></tr>" for n, p, r in rows)
         return json.dumps({"success": True, "data": {"html": body, "total_pages": 1}}).encode()
     if parts.hostname in ("ceni.zur.mk", "dim.marketceni.mk"):
-        return '<select><option disabled>Изберете маркет</option><option value="17">СТАЈКОВЦИ</option></select>ажурирање:</strong> 2026-12-31 10:00:04'.encode()
+        return '<select><option disabled>Изберете маркет</option><option value="18">КИСЕЛА ВОДА</option><option value="17">СТАЈКОВЦИ</option></select>ажурирање:</strong> 2026-12-31 10:00:04'.encode()
     if parts.hostname == "api.prod.spar.mk":
         if not query:
             return json.dumps({"data": [{"id": 1, "name": "SPAR M.1 [tip", "city": "Stip", "active": True, "updated_at": DAY.isoformat()}]}).encode()
@@ -209,6 +212,18 @@ def test_short_lists():
     check("the error is told when nothing is left", "HTTP 503" in run("search", "млеко 1л", "--chains", "vero", "--fresh")[1])
     g.LISTS["vero"] = whole
     run("search", "млеко", "--chains", "vero", "--fresh")
+
+
+def test_zito():
+    asked.clear()
+    code, out = run("basket", "путер 250г", "Путер 250гр", "млеко 1л", "--chains", "zito", "--fresh")
+    words = [urllib.parse.parse_qs(u.partition("?")[2]).get("search") for u in asked if "search=" in u]
+    check("Žito is also searched, for each word once", code == 0 and "189 MKD  ПУТЕР 250ГР" in out and "for 3 of 3" in out
+          and sorted(w[0] for w in words if w and w[0]) == ["млек", "путер"], (words, out))
+    asked.clear()
+    run("search", "путер 250г", "--chains", "zito")
+    check("and the answer is kept", not asked, asked)
+    check("the stores keep their order", [s["id"] for s in g.zur_stores("zur")] == ["17", "18"])
 
 
 def test_local():
@@ -387,6 +402,7 @@ if __name__ == "__main__":
         test_text()
         test_kam()
         test_chains()
+        test_zito()
         test_local()
         test_quality()
         test_short_lists()

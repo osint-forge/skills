@@ -396,10 +396,10 @@ def check_stores(chain: str) -> list[dict]:
     return options(page(SITES[chain]))
 
 
-def check_list(chain: str, store: str) -> dict:
+def check_list(chain: str, store: str, search: str = "") -> dict:
     """Stokomak, Žito and smaller chains share one system, with at most 100 products on a page."""
     def one(n: int) -> str:
-        return page(f"{SITES[chain]}index.php?{urllib.parse.urlencode({'org': store, 'search': '', 'perPage': 100, 'page': n})}")
+        return page(f"{SITES[chain]}index.php?{urllib.parse.urlencode({'org': store, 'search': search, 'perPage': 100, 'page': n})}")
     first = one(1)
     last = max([int(n) for n in re.findall(r"[?&](?:amp;)?page=(\d+)", first)] or [1])
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
@@ -423,15 +423,16 @@ def elida_stores() -> list[dict]:
 
 
 def zur_stores(chain: str) -> list[dict]:
-    return options(page(SITES[chain]))
+    """ZUR's stores also come in another order each time."""
+    return sorted(options(page(SITES[chain])), key=lambda store: int(store["id"]))
 
 
 def zur_list(chain: str, store: str) -> dict:
-    """DIM and ZUR share one system."""
+    """DIM and ZUR share one system. It sorts each page anew, so several pages would repeat some products and miss others."""
     action = "load_dimceni_prices_data" if chain == "dim" else "load_prices_data"
 
     def one(n: int) -> dict:
-        answer = json.loads(fetch("https://ceni.zur.mk/wp-admin/admin-ajax.php", data={"action": action, "org": store, "page": n, "search": "", "limit": 500}))
+        answer = json.loads(fetch("https://ceni.zur.mk/wp-admin/admin-ajax.php", data={"action": action, "org": store, "page": n, "search": "", "limit": 100000}))
         return answer["data"]
     first = one(1)
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
@@ -574,6 +575,17 @@ def spar_products(store: str, query: "Query", fresh: bool, done: dict) -> list[d
     raise GroceryError(f"too many products for \"{query.text}\": use a more specific word")
 
 
+def zito_search(store: str, queries: list["Query"], fresh: bool) -> list[dict]:
+    """Its pages are sorted anew for each request, so a fifth of the products is missing from them. A search has few pages."""
+    def one(word: str) -> list[dict]:
+        try:
+            return cached(f"search-zito-{store}-{word}", fresh, lambda: [item for item in check_list("zito", store, word)["products"] if item])
+        except GroceryError:
+            return []  # the pages have most products
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        return [item for found in pool.map(one, dict.fromkeys(query.longest for query in queries)) for item in found]
+
+
 def load(chain: str, queries: list["Query"], args) -> dict:
     """One store of a chain, with everything that the queries could match."""
     stores = candidates(chain, args)
@@ -606,6 +618,8 @@ def load(chain: str, queries: list["Query"], args) -> dict:
             if not best or len(result["products"]) > len(best["products"]):
                 best = {"chain": chain, "store": store} | ({"empty": stores[0]} if store["id"] != stores[0]["id"] else {}) | result
             if len(result["products"]) >= FULL_LIST:
+                if chain == "zito":
+                    best["products"] = best["products"] + zito_search(store["id"], queries, args.fresh)
                 return best
         if best and best["products"]:
             return best | {"short": len(best["products"])}
@@ -644,6 +658,7 @@ class Query:
         self.dish = any({w, stem(w)} & DISHES for w in self.words)
         # for SPAR's search: first the word with the most letters that its old code tells for certain
         spelled = dict.fromkeys(BRANDS.get(w.lower(), w) for w in named or [self.words[0]])
+        self.longest = stem(max(spelled, key=len)).lower()
         self.clearest = [stem(w) for w in sorted(spelled, key=lambda w: (-len(spar_word(stem(w)).replace("_", "")), -len(w)))]
         self.clearest += [stem(w) for w in named if w.lower() in BRANDS]  # SPAR has not used these spellings so far
 
