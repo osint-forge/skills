@@ -47,7 +47,8 @@ Or copy this directory into your agent's skills folder, for example
 
 Price lists are kept for six hours (incomplete ones for one hour) in the user's cache folder
 (`mk-grocery`), or in the folder that `MK_GROCERY_CACHE` names. Your shopping list stays on
-your computer, except that SPAR's site is searched for one or more words of each item.
+your computer, except that the sites of SPAR and Žito are
+searched for one or more words of each item.
 
 ## Development
 
