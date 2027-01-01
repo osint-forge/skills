@@ -783,7 +783,7 @@ command = {py}
 model = "m"
 default = false
 stdout = "jsonl"
-args = [{json.dumps(str(fakes / "refused.py"))}, "{'long ' * 60}quota reached. Resets in 2h5m.", "only a warning"]
+args = [{json.dumps(str(fakes / "refused.py"))}, "{'long ' * 60}\\u001b[31mquota\\u001b[0m reached. Resets in 2h5m.", "only a warning"]
 
 [members.limitedboth]
 label = "Limited both"

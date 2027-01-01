@@ -880,7 +880,7 @@ def reported_error(records: list[dict]) -> str:
         if record.get("type") in ("error", "turn.failed"):
             message = table(record, "error").get("message") or record.get("message")
             if isinstance(message, str) and message.strip():
-                return " ".join(message.split())
+                return " ".join(ANSI_RE.sub("", message).split())
     return ""
 
 
