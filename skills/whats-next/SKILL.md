@@ -89,6 +89,10 @@ what would change your mind, such as a date, a release or real usage.
 - Start with the one thing you recommend, why it matters, and the proof: a file and line,
   a PR or issue link, a number.
 - Then what doing it involves, in a sentence, and anything you need the user to decide.
+- Write for someone who has not seen what you just read: say what goes wrong today and for
+  whom, what would be different afterwards, and what each service or file you name does. If
+  the change makes one part depend on another, or costs something, say so here, because that
+  is often why the user says no. "Switch the check to our API?" only makes them ask what you mean.
 - At most two alternatives, one line each, only if they are real choices.
 - If something important could not be checked, say so in one line.
 - End with one question that "sure" answers.
