@@ -79,7 +79,13 @@ def fake_fetch(url, data=None, kind=""):
         rows = [("МЛЕКО КОРАБ 1Л", "49.00", "", "", ""), ("ВИНО БЕЛО 0.75Л", "199.00", "289.00", "50", "ЛОЈАЛНОСТ"), ("ДОРИНА 95Г", "95.00", "", "20", "ЛОЈАЛНОСТ"), *[(n, p, "", "", "") for n, p in FILL]]
         return ("<td>x</td>" + "".join(f"<tr><td>{n}</td><td>{p}</td><td><span>100 МЛ: =5ДЕН</span></td><td>МЛЕКО</td><td>ДА</td><td>{r}</td><td>{p if r else ''}</td>"
                                        f"<td>{c}</td><td>{t}</td><td></td></tr>" for n, p, r, c, t in rows)).encode()
-    if parts.hostname == "stokomak.proverkanaceni.mk":
+    if parts.hostname == "elida.com.mk":
+        return "Елида бр. 01 (спроти Болница) Тел: 031-1 ул. 11 октомври Куманово, 1300 Работно време Елида бр. 18 (Лисиче) ул. Велес 3 Скопје, 1000 Работно време".encode()
+    if parts.hostname.endswith(".proverkanaceni.mk"):
+        if not query and "stokomak" not in parts.hostname:
+            names = {"elida": ("Продавница 1", "Елида Печива", "Продавница 18"), "angromarketing": ("Маркет Пежо, Битола", "Маркет АТ Пазар")}
+            return '<select><option value="">Одберете маркет</option>{}</select>'.format("".join(
+                f'<option value="{n}">{name}</option>' for n, name in enumerate(names.get(parts.hostname.split(".")[0], ("Продавница 1", "Продавница 2")), 5))).encode()
         if not query:
             return ('<select name="org"><option value="">Одберете маркет</option><option value="2"  >\n 2 КУМАНОВО 2 </option><option value="3">КАРПОШ 2</option></select>'
                     '<select name="perPage"><option value="100">100 / страница</option></select>').encode()
@@ -111,6 +117,23 @@ def run(*argv):
         except SystemExit as stop:
             code = stop.code
     return code, out.getvalue() + err.getvalue()
+
+
+def test_local():
+    everywhere = g.default_chains("Скопје", [])
+    check("local chains stay out elsewhere", "elida" in everywhere and not set(g.LOCAL) & set(everywhere) and g.default_chains("", []) == everywhere)
+    check("and come with their town", "angro" in g.default_chains("Карпош, Bitola", []) and "ruza" in g.default_chains("Радовиш", []) and "angro" in g.default_chains("Демир Хисар", []))
+    check("or with their store", "futura" in g.default_chains("", ["futura:5"]))
+    stores = g.stores_of("elida", False)
+    check("Elida's addresses", [(s["id"], s["town"]) for s in stores] == [("5", "Куманово"), ("7", "Скопје")], stores)
+    check("Elida in Skopje", "Elida, Продавница 18 (Скопје)" in run("search", "млеко", "--chains", "elida")[1])
+    code, out = run("search", "млеко 1л", "--near", "Прилеп")
+    check("the only town of a chain", code == 0 and "## Futura, Продавница 1 (Прилеп): 1 found" in out and "Crvena" not in out and "Angro" not in out, out)
+    code, out = run("search", "млеко 1л", "--near", "Радовиш", "--chains", "ruza")
+    check("an unknown town is said", "Crvena Ruža, Продавница 1 (in Струмица or Василево or Радовиш: its site does not say which)" in out, out)
+    check("a named town wins", [s["id"] for s in g.near(g.stores_of("angro", False), "Демир Хисар")] == ["6"] and len(g.near(g.stores_of("angro", False), "Битола")) == 2)
+    check("the list of chains tells the towns", "futura: Futura, https://futura.proverkanaceni.mk/ (only with --near Прилеп)" in run("chains")[1])
+    check("all stores are listed", "ruza:5" in run("stores")[1])
 
 
 def test_text():
@@ -272,6 +295,7 @@ if __name__ == "__main__":
         test_text()
         test_kam()
         test_chains()
+        test_local()
         test_basket()
         test_changed()
     print(f"\n{fails} failure(s)")
