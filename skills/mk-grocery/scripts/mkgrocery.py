@@ -1,0 +1,777 @@
+#!/usr/bin/env python3
+# /// script
+# requires-python = ">=3.13"
+# dependencies = ["pypdf"]
+# ///
+"""Compare grocery prices in North Macedonian supermarkets, for one product or a whole list.
+
+The chains publish their daily prices by law. This reads one store per chain and keeps the
+list for a few hours. Only KAM needs pypdf; without it the other chains still work.
+
+  chains                     the chains and where their prices come from
+  stores [TEXT]              stores, optionally only those matching a town, area or address
+  search WORDS               one product across the chains
+  basket ITEM...             a whole list: the total per chain, and the best pair of chains
+
+An item is "[N x] words [size] [-unwanted]", for example: "2x млеко 1л -чоколадно"
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import html
+import io
+import json
+import os
+import re
+import sys
+import tempfile
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime
+from itertools import combinations
+from pathlib import Path
+
+KEEP_HOURS = 6  # the chains update once every working day, by 10:00
+STALE_DAYS = 4  # a weekend and a holiday are fine
+MIN_PRODUCTS = 200  # some stores publish an empty list
+NAMES = {"vero": "Vero", "ramstore": "Ramstore", "kam": "KAM", "stokomak": "Stokomak", "zito": "Žito",
+         "dim": "DIM", "zur": "ZUR", "spar": "SPAR"}
+SITES = {"vero": "https://pricelist.vero.com.mk/", "ramstore": "https://ramstore.com.mk/marketi/",
+         "kam": "https://kam.com.mk/ceni-vo-marketi.nspx", "stokomak": "https://stokomak.proverkanaceni.mk/",
+         "zito": "https://zito.proverkanaceni.mk/", "dim": "https://dim.marketceni.mk/", "zur": "https://ceni.zur.mk/",
+         "spar": "https://spar.mk/pricelist"}
+SPAR_API = "https://api.prod.spar.mk/api/pricelists-web"
+TOWNS = ("берово битола богданци валандово велес виница гевгелија гостивар градско дебар делчево демир_капија демир_хисар "
+         "дојран кавадарци кичево кочани кратово крива_паланка крушево куманово македонски_брод македонска_каменица неготино "
+         "облешево охрид пехчево прилеп пробиштип радовиш ресен росоман свети_николе струга струмица тетово чашка штип "
+         "ново_село").split()
+SKOPJE = ("скопје аеродром карпош центар чаир бутел гази_баба ѓорче горче кисела_вода к.вода драчево лисиче тафталиџе влае "
+          "мичурин автокоманда сингелиќ капиштец водњанска буњаковец хиподром расадник козле радишани ченто железара "
+          "стајковци хром маџари зелениково пржино симпо илинден топанско_поле сарај шуто").split()
+
+
+class GroceryError(Exception):
+    pass
+
+
+class EmptyList(Exception):
+    pass
+
+
+# --- text ---------------------------------------------------------------------------------
+
+CYRILLIC = dict(zip("абвгдежзијклмнопрстуфхц", "abvgdezzijklmnoprstufhc")) | {
+    "ѓ": "g", "ѕ": "dz", "љ": "l", "њ": "n", "ќ": "k", "ч": "c", "џ": "dz", "ш": "s"}
+LATIN = {"š": "s", "č": "c", "ć": "c", "ž": "z", "đ": "g", "ḱ": "k", "ǵ": "g", "w": "v", "x": "ks", "q": "k", "ё": "e"}
+LETTERS = str.maketrans(CYRILLIC | LATIN)
+SPAR_LETTERS = str.maketrans({"[": "Š", "]": "Ḱ", "^": "Č", "@": "Ž", "\\": "Ǵ", "{": "š", "}": "ḱ", "~": "č", "`": "ž", "|": "ǵ"})
+OTHER_LETTERS = str.maketrans({"£": "Ч", "}": "Ќ", "`": "Ж"})  # what DIM and ZUR leave of the same old code
+TO_SPAR = str.maketrans(dict(zip("АБВГДЕЖЗЅИЈКЛЉМНЊОПРСТЌУФХЦЧЏШЃ", "ABVGDE@ZYIJKLQMNWOPRST]UFHC^X[\\"))
+                        | {"Š": "[", "Č": "^", "Ž": "@", "Ḱ": "]", "Ǵ": "\\"})
+UNITS = {"kgr": ("g", 1000), "kg": ("g", 1000), "gr": ("g", 1), "g": ("g", 1), "ml": ("ml", 1), "cl": ("ml", 10),
+         "dl": ("ml", 100), "lit": ("ml", 1000), "l": ("ml", 1000)}
+SIZE = re.compile(r"(?<![\d.])(?<!\d-)(?<!\d - )(?:(\d{1,2})\s*[*/]\s*)?(\d+(?:\.\d+)?)\s*(kgr|kg|gr|g|ml|cl|dl|lit|l)(?![a-z])\.?"
+                  r"(?:\s*\+\s*(\d+(?:\.\d+)?)\s*(kgr|kg|gr|g|ml|cl|dl|lit|l)(?![a-z]))?")
+PIECES = re.compile(r"(?<![\d.])(\d{1,3})\s*/\s*1(?![\d.])|(?<![\d.])(\d{1,3})\s*(?:parcin\w*|parce|par|kom|kos|pcs)(?![a-z])")
+
+
+def plain(text: object) -> str:
+    return re.sub(r"\s+", " ", "".join(c if c.isprintable() else " " for c in str(text or ""))).strip()
+
+
+def letters(text: str) -> str:
+    """Cyrillic and Latin spellings of one word become the same letters."""
+    text = re.sub(r"(?<=\d)\s*[xх×]\s*(?=\d)", "*", text.lower())
+    return re.sub(r"(?<=\d),(?=\d)", ".", text).translate(LETTERS)
+
+
+def words(text: str) -> list[str]:
+    text = re.sub(r"(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)", " ", letters(text))
+    for pair, one in (("dzh", "dz"), ("sh", "s"), ("ch", "c"), ("zh", "z"), ("lj", "l"), ("nj", "n"), ("kj", "k"), ("gj", "g")):
+        text = text.replace(pair, one)
+    text = re.sub(r"([a-z])\1", r"\1", text)
+    return [w for w in re.findall(r"[a-z]+\.?|\d+(?:\.\d+)?%?", text) if w.strip(".")]
+
+
+def size_of(text: str) -> tuple[str, float] | None:
+    text = letters(text)
+    if m := SIZE.search(text):
+        unit, factor = UNITS[m[3]]
+        amount = float(m[2]) * factor * int(m[1] or 1)
+        if m[4] and UNITS[m[5]][0] == unit:
+            amount += float(m[4]) * UNITS[m[5]][1]
+        return (unit, amount) if amount else None
+    if m := PIECES.search(text):
+        count = int(m[1] or m[2])
+        return ("pcs", float(count)) if count > 1 else None
+    return ("g", 1000.0) if re.search(r"(?<![a-z\d./] )(?<![a-z\d./])kgr?(?![a-z])|[a-z)] kgr?\.?(?: refus.*)?$", text) else None
+
+
+def size_from_unit_price(price: float, unit_price: str) -> tuple[str, float] | None:
+    """Without a size in the name, "100 гр = 10.00" tells it. "1 гр = 438" is a mistake of the shop."""
+    text = re.sub(r"[:\s]+", " ", letters(unit_price))
+    m = re.search(r"\b(100|1) ?(kgr|kg|gr|g|ml|lit|l)\.? ?= ?(\d+(?:\.\d+)?)", text)
+    per, unit, value = (m[1], m[2], m[3]) if m else (None, None, None)
+    if not m and (m := re.match(r"(\d+(?:\.\d+)?) (100|1) ?(kgr|kg|gr|g|ml|lit|l)\b", text)):
+        value, per, unit = m[1], m[2], m[3]
+    if not m or not float(value) or (per == "1" and UNITS[unit][1] == 1):
+        return None
+    amount = price / float(value) * int(per) * UNITS[unit][1]
+    return (UNITS[unit][0], float(round(amount))) if 5 <= amount <= 50000 else None
+
+
+def number(text: str) -> float | None:
+    m = re.search(r"\d+(?:[.,]\d{1,2})?", text or "")
+    return float(m[0].replace(",", ".")) if m else None
+
+
+def size_text(size: tuple | None) -> str:
+    if not size:
+        return "size unknown"
+    unit, amount = size
+    if unit == "pcs":
+        return f"{amount:g} pcs"
+    return f"{amount / 1000:g} {'kg' if unit == 'g' else 'l'}" if amount >= 1000 else f"{amount:g} {unit}"
+
+
+# --- network and cache --------------------------------------------------------------------
+
+def fetch(url: str, data: dict | bytes | None = None, kind: str = "") -> bytes:
+    headers = {"User-Agent": "Mozilla/5.0 (mk-grocery skill)"} | ({"Content-Type": kind} if kind else {})
+    body = urllib.parse.urlencode(data).encode() if isinstance(data, dict) else data
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, data=body, headers=headers), timeout=40) as answer:
+                return answer.read()
+        except urllib.error.HTTPError as error:
+            if attempt or error.code < 500:
+                raise GroceryError(f"HTTP {error.code} from {urllib.parse.urlsplit(url).hostname}") from None
+        except OSError as error:
+            if attempt:
+                reason = getattr(error, "reason", None) or error
+                raise GroceryError(f"{urllib.parse.urlsplit(url).hostname} did not answer ({plain(reason)[:80]})") from None
+        time.sleep(1)
+    raise AssertionError
+
+
+def page(url: str, **more) -> str:
+    return fetch(url, **more).decode("utf-8", "replace")
+
+
+def cache_dir() -> Path:
+    if custom := os.environ.get("MK_GROCERY_CACHE"):
+        return Path(custom)
+    if sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    elif sys.platform == "darwin":
+        base = Path.home() / "Library/Caches"
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    return base / "mk-grocery"
+
+
+def cached(name: str, fresh: bool, make):
+    path = cache_dir() / f"{re.sub(r'[^a-z0-9-]', '_', name)[:50]}-{hashlib.sha256(name.encode()).hexdigest()[:10]}.json"
+    try:
+        if not fresh and 0 <= time.time() - path.stat().st_mtime < KEEP_HOURS * 3600:
+            return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    value = make()
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, suffix=".tmp", delete=False) as file:
+            json.dump(value, file, ensure_ascii=False)
+        os.replace(file.name, path)
+    except OSError:
+        pass  # a read-only home only costs time
+    return value
+
+
+# --- the chains ---------------------------------------------------------------------------
+
+def table(text: str) -> list[list[str]]:
+    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I)
+    return [[plain(html.unescape(re.sub(r"<[^>]+>", " ", cell))) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)] for row in rows]
+
+
+def options(text: str) -> list[dict]:
+    """The list of stores. The page has another one with how many products to show."""
+    chosen = next((part for part in re.findall(r"<select.*?</select>", text, re.S) if re.search(r"(?:Од|Из)берете маркет", part)), "")
+    found = re.findall(r'<option\s+value="(\d+)"[^>]*>(.*?)</option>', chosen, re.S)
+    return [{"id": key, "name": re.sub(r"^\d+ ", "", plain(html.unescape(name)))} for key, name in found]
+
+
+def product(name: str, price: float | None, about: str = "", unit_price: str = "", regular: float | None = None,
+            promo: str = "", until: str = "") -> dict | None:
+    """Loyalty prices need a card or points, so the regular price counts and the other one is only mentioned."""
+    name = plain(name).translate(OTHER_LETTERS)
+    if not name or not price:
+        return None
+    card = None
+    if regular and regular > price and re.search(r"loj?aln|lojal|kartic|klub|poen", letters(promo)):
+        price, card = regular, price
+    item = {"name": name, "price": price, "size": size_of(name) or size_from_unit_price(card or price, unit_price), "about": plain(about).strip("/ ")}
+    if card:
+        item["card_price"] = card
+    elif regular and regular > price:
+        dates = re.findall(r"\d{4}-\d\d-\d\d|\d{1,2}[./]\d{1,2}[./]\d{4}", until)
+        item |= {"regular": regular, "until": dates[-1] if dates else ""}
+    return item
+
+
+def updated(text: str) -> str:
+    m = re.search(r"ажурирање[^0-9]{0,120}([0-9][0-9./-]{7,9}[ T]+[0-9:]{4,8}\s*(?:[AP]M)?)", re.sub(r"<[^>]+>", " ", text))
+    return plain(m[1]) if m else ""
+
+
+def vero_stores() -> list[dict]:
+    text = page(SITES["vero"])
+    found = re.findall(r'<a[^>]*href="(\d+)_1\.html"[^>]*>(.*?)</a>(.*?)(?=<a[^>]*href="\d+_1\.html"|$)', text, re.S)
+    return [{"id": key, "name": plain(re.sub(r"<[^>]+>", " ", name)), "address": plain(html.unescape(re.sub(r"<[^>]+>", " ", rest)))[:90]} for key, name, rest in found]
+
+
+def vero_list(store: str) -> dict:
+    items, number_, when = [], 1, ""
+    while number_ < 100:
+        text = page(f"{SITES['vero']}{store}_{number_}.html")
+        when = when or updated(text)
+        for row in table(text):
+            if len(row) >= 10 and row[3].lower() != "не":
+                items.append(product(row[0], number(row[1]), row[4], "", number(row[5]), row[8], row[9].split(" - ")[-1]))
+        number_ += 1
+        if f'"{store}_{number_}.html"' not in text:
+            break
+    return {"updated": when, "products": items}
+
+
+def ramstore_stores() -> list[dict]:
+    text = page(SITES["ramstore"])
+    found = re.findall(r'<div class="store">\s*<h2>(.*?)</h2>(.*?)marketi/([a-z0-9-]+)/', text, re.S)
+    return [{"id": key, "name": plain(html.unescape(name)),
+             "address": plain(html.unescape(re.sub(r"<[^>]+>", " ", rest.split("</p>")[0]))).removeprefix("Адреса: ")} for name, rest, key in found]
+
+
+def ramstore_list(store: str) -> dict:
+    text = page(f"{SITES['ramstore']}{store}/")
+    return {"updated": updated(text), "products": [
+        product(row[0], number(row[1]), row[3], row[2], number(row[5]), f"{row[8]} {'поени' if row[7] else ''}", row[9].split(" - ")[-1])
+        for row in table(text) if len(row) >= 10 and row[4].lower() != "не"]}
+
+
+def kam_shops() -> list[dict]:
+    return json.loads(fetch("https://kam.com.mk/ShopsWeb/LoadShopList", data=b"", kind="application/json"))
+
+
+def kam_stores() -> list[dict]:
+    return [{"id": str(shop["Id"]), "name": plain(shop["Name"]), "address": plain(shop.get("Address")), "town": plain(shop.get("City")),
+             "file": shop["ShopFiles"][0]["RelativePath"]} for shop in kam_shops() if shop.get("ShopFiles")]
+
+
+def kam_rows(pages: list[list[tuple[float, float, str]]]) -> list[list[str]]:
+    """The PDF writes each row in order: name, price and unit price, description, available, regular price and promotion."""
+    edges, rows = (100, 258, 340, 434), []
+    for chunks in pages:
+        row, last = [""] * 5, -1
+        for x, y, text in chunks:
+            if y > 460 or not text.strip():  # the heading of the page
+                continue
+            column = sum(x >= edge for edge in edges)
+            if column == 0 and last > 0:
+                rows.append(row)
+                row = [""] * 5
+            row[column] += text if text[:1].isspace() or row[column][-1:].isspace() or text[:1] in ".,%)" else " " + text
+            last = column
+        rows.append(row)
+    return [[plain(cell) for cell in row] for row in rows]
+
+
+def kam_list(store: str) -> dict:
+    try:
+        import pypdf
+    except ImportError:
+        raise GroceryError("its prices are PDF files: run this with uv, or install pypdf") from None
+    file = next((shop["ShopFiles"][0]["RelativePath"] for shop in kam_shops() if str(shop["Id"]) == store and shop.get("ShopFiles")), None)
+    if not file:
+        raise GroceryError(f"no price list for store {store}")
+    when = ""
+    try:
+        reader, pages = pypdf.PdfReader(io.BytesIO(fetch("https://kam.com.mk/" + urllib.parse.quote(file.lstrip("/"))))), []
+        for sheet in reader.pages:
+            chunks: list[tuple] = []
+            text = sheet.extract_text(visitor_text=lambda t, cm, tm, font, size, out=chunks: out.append(
+                (tm[4] * cm[0] + cm[4], tm[5] * cm[3] + cm[5], t)))
+            pages.append(chunks)
+            when = when or updated(text)
+    except pypdf.errors.PyPdfError as error:
+        raise GroceryError(f"its PDF cannot be read ({plain(error)[:60]})") from None
+    items = []
+    for name, price, about, there, rest in kam_rows(pages):
+        if there.lower().startswith("да"):
+            amounts = re.findall(r"(\d+(?:[.,]\d+)?)\s*ден", rest)
+            until = re.findall(r"\d{1,2}[./]\d{1,2}[./]\d{4}", rest)
+            unit_price = price.partition("ден")[2].replace(" . ", ".")
+            items.append(product(name, number(price), about, unit_price, number(amounts[0]) if amounts else None, rest, until[-1] if until else ""))
+    return {"updated": when, "products": items}
+
+
+def check_stores(chain: str) -> list[dict]:
+    return options(page(SITES[chain]))
+
+
+def check_list(chain: str, store: str) -> dict:
+    """Stokomak and Žito share one system, with at most 100 products on a page."""
+    def one(n: int) -> str:
+        return page(f"{SITES[chain]}index.php?{urllib.parse.urlencode({'org': store, 'search': '', 'perPage': 100, 'page': n})}")
+    first = one(1)
+    last = max([int(n) for n in re.findall(r"[?&](?:amp;)?page=(\d+)", first)] or [1])
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        texts = [first, *pool.map(one, range(2, last + 1))]
+    items = []
+    for row in (row for text in texts for row in table(text)):
+        if len(row) >= 6 and row[4].lower() != "не":
+            row += [""] * 3
+            items.append(product(row[0], number(row[6]) or number(row[1]), row[3], row[2], number(row[5]), row[7], row[8].split(" - ")[-1]))
+    return {"updated": updated(first), "products": items}
+
+
+def zur_stores(chain: str) -> list[dict]:
+    return options(page(SITES[chain]))
+
+
+def zur_list(chain: str, store: str) -> dict:
+    """DIM and ZUR share one system."""
+    action = "load_dimceni_prices_data" if chain == "dim" else "load_prices_data"
+
+    def one(n: int) -> dict:
+        answer = json.loads(fetch("https://ceni.zur.mk/wp-admin/admin-ajax.php", data={"action": action, "org": store, "page": n, "search": "", "limit": 500}))
+        return answer["data"]
+    first = one(1)
+    with concurrent.futures.ThreadPoolExecutor(3) as pool:
+        parts = [first, *pool.map(one, range(2, int(first["total_pages"]) + 1))]
+    items = []
+    for row in (row for part in parts for row in table(part["html"])):
+        if len(row) >= 7 and row[5].lower() != "не":
+            row += [""] * 3
+            items.append(product(row[1], number(row[2]), row[4], row[3], number(row[6]), row[8], row[9].split(":")[-1]))
+    return {"updated": updated(page(SITES[chain])), "products": items}
+
+
+def spar_stores() -> list[dict]:
+    answer = json.loads(fetch(SPAR_API))
+    return [{"id": str(shop["id"]), "name": plain(shop["name"].translate(SPAR_LETTERS)), "town": plain(shop["city"]), "updated": shop.get("updated_at") or ""}
+            for shop in answer["data"] if shop.get("active")]
+
+
+def spar_word(word: str) -> str:
+    """SPAR writes Macedonian in an old keyboard code. "_" stands for a letter that plain Latin does not tell."""
+    if re.search("[А-Яа-яЃЌЅЏЉЊЈ]", word):
+        return word.upper().translate(TO_SPAR)
+    word = re.sub("LJ", "_", re.sub("NJ|SH|CH|ZH", "_", word.upper())).translate(TO_SPAR)
+    return re.sub("[SCZ]", "_", word)
+
+
+def spar_search(store: str, word: str) -> list[dict | None]:
+    items, number_ = [], 1
+    while number_ <= 8:
+        query = urllib.parse.urlencode({"search": spar_word(word), "page": number_, "per_page": 500})
+        answer = json.loads(fetch(f"{SPAR_API}/{store}/products?{query}"))
+        for row in answer["data"]:
+            if str(row.get("available")) == "1":
+                item = product(row["name"].translate(SPAR_LETTERS), number(row["sale"]), row.get("category") or "", "", number(row["regular"]),
+                               row.get("action") or "", (row.get("date") or "").split(" - ")[-1])
+                if item:
+                    items.append(item | {"raw": row["name"]})
+        if number_ >= answer["meta"]["last_page"]:
+            return items
+        number_ += 1
+    raise GroceryError(f"too many products for \"{word}\": use a more specific word")
+
+
+STORES = {"vero": vero_stores, "ramstore": ramstore_stores, "kam": kam_stores, "spar": spar_stores,
+          "stokomak": lambda: check_stores("stokomak"), "zito": lambda: check_stores("zito"),
+          "dim": lambda: zur_stores("dim"), "zur": lambda: zur_stores("zur")}
+LISTS = {"vero": vero_list, "ramstore": ramstore_list, "kam": kam_list,
+         "stokomak": lambda s: check_list("stokomak", s), "zito": lambda s: check_list("zito", s),
+         "dim": lambda s: zur_list("dim", s), "zur": lambda s: zur_list("zur", s)}
+
+
+def town_of(store: dict) -> str:
+    """The chains rarely name the town: a Skopje store is usually called after its part of the city."""
+    text = f"{store.get('town', '')} {store['name']} {store.get('address', '')}"
+    have = " " + " ".join(words(text)) + " "
+    for town in TOWNS:
+        if f" {' '.join(words(town.replace('_', ' ')))} " in have:
+            return town.replace("_", " ").title()
+    return "Скопје" if any(f" {' '.join(words(area.replace('_', ' ')))}" in have for area in SKOPJE) else ""
+
+
+def stores_of(chain: str, fresh: bool) -> list[dict]:
+    try:
+        found = cached(f"stores-{chain}", fresh, STORES[chain])
+    except (KeyError, TypeError, ValueError, IndexError) as error:
+        raise GroceryError(f"its list of stores has changed ({type(error).__name__})") from None
+    if not found:
+        raise GroceryError("its list of stores is empty")
+    return [store | {"town": town_of(store)} for store in found]
+
+
+def near(stores: list[dict], text: str) -> list[dict]:
+    def fits(store: dict, part: str) -> bool:
+        have = words(f"{store['name']} {store.get('address', '')} {store['town']}")
+        return all(any(h.startswith(w) for h in have) for w in words(part))
+    return [store for part in text.split(",") if words(part) for store in stores if fits(store, part)]
+
+
+def candidates(chain: str, args) -> list[dict]:
+    """The stores to read, best first. Some stores publish an empty list, so others of the chain follow."""
+    stores = stores_of(chain, args.fresh)
+    for wanted in args.store:
+        if wanted.partition(":")[0] == chain:
+            key = wanted.partition(":")[2]
+            if found := [s for s in stores if s["id"] == key]:
+                return found
+            raise GroceryError(f"no store {key}; see `stores --chains {chain}`")
+    usual = [s for s in stores if s["town"] == "Скопје"] or stores
+    if not args.near:
+        return usual[:4]
+    if not (found := near(stores, args.near)):
+        raise GroceryError(f"no store matches \"{plain(args.near)}\"")
+    return [*found[:3], *[s for s in usual if s not in found][:3]]
+
+
+def load(chain: str, queries: list["Query"], args) -> dict:
+    """One store of a chain, with everything that the queries could match."""
+    stores = candidates(chain, args)
+    try:
+        if chain == "spar":
+            store, items = stores[0], {}
+            for word in dict.fromkeys(q.longest for q in queries):
+                found = cached(f"spar-{store['id']}-{word}", args.fresh, lambda w=word: [i for i in spar_search(store["id"], w) if i])
+                items |= {item["raw"]: item for item in found}
+            return {"chain": chain, "store": store, "updated": store.get("updated", ""), "products": list(items.values())}
+
+        def whole(store: dict) -> dict:
+            result = LISTS[chain](store["id"])
+            result["products"] = [item for item in result["products"] if item]
+            if len(result["products"]) < MIN_PRODUCTS:
+                raise EmptyList
+            return result
+        for store in stores:
+            try:
+                result = cached(f"list-{chain}-{store['id']}", args.fresh, lambda s=store: whole(s))
+            except EmptyList:
+                continue
+            return {"chain": chain, "store": store} | ({"empty": stores[0]} if store is not stores[0] else {}) | result
+        raise GroceryError(f"no prices for {', '.join(s['name'] for s in stores)}: " + (
+            "the store's list is empty" if any(w.startswith(f"{chain}:") for w in args.store) else "the page has probably changed"))
+    except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
+        raise GroceryError(f"its price list has changed ({type(error).__name__})") from None
+
+
+# --- matching -----------------------------------------------------------------------------
+
+class Query:
+    def __init__(self, text: str):
+        self.text = plain(text)
+        rest = re.sub(r"^\s*(\d{1,2})\s*[xх×]\s+(?=\D)", lambda m: setattr(self, "count", int(m[1])) or "", self.text, flags=re.I)
+        self.count = getattr(self, "count", 1)
+        self.about = "~" in rest
+        rest = rest.replace("~", " ")
+        self.without = [w for part in re.findall(r"(?:^|\s)-([^\s-]\S*)", rest) for w in words(part)]
+        rest = re.sub(r"(?:^|\s)-[^\s-]\S*", " ", rest)
+        self.size = size_of(rest)
+        self.words = [w.rstrip(".") for w in words(PIECES.sub(" ", SIZE.sub(" ", letters(rest))))]
+        if not self.words or not self.count:
+            raise GroceryError(f"\"{self.text}\" names no product")
+        named = [w for w in re.findall(r"[^\W\d_]+", rest) if len(w) > 1 and words(w) and words(w)[0] in self.words]
+        self.longest = stem(max(named or [self.words[0]], key=len))
+
+    def fits_size(self, item: dict) -> bool:
+        if not self.size:
+            return True
+        if not item["size"] or item["size"][0] != self.size[0]:
+            return False
+        return abs(item["size"][1] - self.size[1]) <= self.size[1] * (0.25 if self.about else 0.03)
+
+
+WITH = {"so", "za", "bez", "od"}
+
+
+def stem(word: str) -> str:
+    return re.sub(r"(?:[аеиоуaeiou]|[иi][тt][еe]|[тt][оаoa])$", "", word) if len(word) > 4 else word
+
+
+def has(word: str, have: list[str]) -> bool:
+    if word[0].isdigit():
+        return word in have or word.rstrip("%") + "%" in have
+    if len(word) <= 3:
+        return word in have
+    return any(h.startswith(stem(word)) for h in have)
+
+
+def match(query: Query, item: dict) -> int:
+    """2: every word is in the name. 1: some only in the description, or shortened in the name. 0: no."""
+    have = words(item["name"]) + (words(item["raw"]) if "raw" in item else [])
+    more = words(item["about"])
+    if any(has(w, have) for w in query.without) or any(has(w, more) for w in query.without):
+        return 0
+    if all(has(w, have) for w in query.words):
+        # "салама со кашкавал" is not кашкавал, unless the user wrote it that way
+        before = [n for n, h in enumerate(have) if h in WITH]
+        first = min((n for n, h in enumerate(have) if any(has(w, [h]) for w in query.words)), default=0)
+        return 1 if before and first > before[0] > 0 and not WITH & set(query.words) else 2
+    short = [h.rstrip(".") for h in have if h.endswith(".") and len(h) > 3]
+    return int(all(has(w, have + more) or any(w.startswith(s) for s in short) for w in query.words))
+
+
+def per_unit(item: dict) -> float:
+    return item["price"] / item["size"][1] * (1 if item["size"][0] == "pcs" else 1000) if item["size"] else float("inf")
+
+
+def find(query: Query, items: list[dict], by: str = "") -> list[dict]:
+    found = []
+    for item in {(i["name"], i["price"]): i for i in items}.values():
+        if level := match(query, item):
+            fits = query.fits_size(item)
+            found.append(item | {"match": "ok" if level == 2 and fits else "size" if level == 2 else "words", "fits": fits})
+    chosen = by or ("price" if query.size and not query.about else "unit")
+
+    def key(item: dict) -> tuple:
+        cost = (item["price"], per_unit(item)) if chosen == "price" else (per_unit(item), item["price"])
+        if item["match"] == "size":  # the nearest size first
+            same = item["size"] and item["size"][0] == query.size[0]
+            return 1, max(item["size"][1] / query.size[1], query.size[1] / item["size"][1]) if same else float("inf"), *cost
+        # Without a size, a product that starts with the word is likelier to be it: банана, not a juice with banana
+        later = not query.size and not by and not has(query.words[0], words(item["name"])[:1])
+        return 0 if item["match"] == "ok" else 2, later, *cost
+    return sorted(found, key=key)
+
+
+# --- output -------------------------------------------------------------------------------
+
+def money(value: float) -> str:
+    return f"{value:,.2f}".removesuffix(".00") + " MKD"
+
+
+def line(item: dict) -> str:
+    notes = []
+    if item.get("regular"):
+        ended = (age(item["until"]) or 0) > 0
+        notes.append(f"promotion, normally {money(item['regular'])}"
+                     + (f", ENDED {item['until']}: expect the normal price" if ended else f", until {item['until']}" if item["until"] else ""))
+    if item.get("card_price"):
+        notes.append(f"{money(item['card_price'])} with the shop's card or points")
+    unit = ""
+    if item["size"]:
+        unit = f", {money(round(per_unit(item), 1))} per {({'g': 'kg', 'ml': 'l', 'pcs': 'piece'})[item['size'][0]]}"
+    return f"{money(item['price'])}  {item['name']} ({size_text(item['size'])}{unit})" + (f" [{'; '.join(notes)}]" if notes else "")
+
+
+def place(source: dict) -> str:
+    store = source["store"]
+    return f"{NAMES[source['chain']]}, {store['name']}" + (f" ({store['town']})" if store["town"] and words(store["town"])[0] not in words(store["name"]) else "")
+
+
+def age(text: str) -> float | None:
+    for form, size in (("%Y-%m-%d", 10), ("%d/%m/%Y", 10), ("%d.%m.%Y", 10)):
+        try:
+            return (datetime.now() - datetime.strptime(text[:size], form)).days
+        except ValueError:
+            pass
+    return None
+
+
+def gather(queries: list[Query], args) -> tuple[list[dict], dict[str, str]]:
+    sources, failed = [], {}
+    with concurrent.futures.ThreadPoolExecutor(len(args.chains)) as pool:
+        jobs = {chain: pool.submit(load, chain, queries, args) for chain in args.chains}
+        for chain, job in jobs.items():
+            try:
+                sources.append(job.result())
+            except GroceryError as error:
+                failed[chain] = str(error)
+    return sources, failed
+
+
+def footer(sources: list[dict], failed: dict[str, str]) -> None:
+    print("\nPrices from")
+    for source in sources:
+        old = age(source["updated"])
+        warn = "  OLD: say so" if old is not None and old > STALE_DAYS else ""
+        print(f"- {place(source)}: list of {source['updated'][:19] or 'unknown date'}{warn}, {SITES[source['chain']]}")
+        if "empty" in source:
+            print(f"  {source['empty']['name']} publishes no prices, so this is another store: the prices are nearly always the same, the range is not")
+    if failed:
+        print("Not compared")
+        for chain, why in failed.items():
+            print(f"- {NAMES[chain]}: {why}")
+
+
+def command_search(args) -> int:
+    query = Query(" ".join(args.words))
+    sources, failed = gather([query], args)
+    results = {source["chain"]: find(query, source["products"], args.sort) for source in sources}
+    if args.promo:
+        results = {chain: [i for i in items if i.get("regular")] for chain, items in results.items()}
+    if args.json:
+        print(json.dumps({"query": query.text, "results": {c: i[:args.limit] for c, i in results.items()}, "not_compared": failed,
+                          "stores": {s["chain"]: s["store"] | {"updated": s["updated"], "instead_of": s.get("empty")} for s in sources}}, ensure_ascii=False, indent=1))
+        return 0 if sources else 1
+    for source in sources:
+        items = results[source["chain"]]
+        good = [item for item in items if item["match"] == "ok"]
+        print(f"\n## {place(source)}: {len(good)} found")
+        for item in good[:args.limit]:
+            print(f"- {line(item)}")
+        if len(good) < 3 and (rest := [item for item in items if item["match"] != "ok"][:3]):
+            print("  Less certain, another size or the words are only in the description:")
+            for item in rest:
+                print(f"  - {line(item)}" + (f" {{{item['about']}}}" if item["match"] == "words" else ""))
+    footer(sources, failed)
+    return 0 if sources else 1
+
+
+def read_items(args) -> list[Query]:
+    lines = list(args.items)
+    if args.file:
+        try:
+            text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeDecodeError) as error:
+            raise GroceryError(f"cannot read {args.file}: {plain(error)}") from None
+        lines += [row for row in text.splitlines() if row.strip() and not row.lstrip().startswith("#")]
+    if not lines:
+        raise GroceryError("the list is empty")
+    return [Query(row) for row in lines]
+
+
+def command_basket(args) -> int:
+    queries = read_items(args)
+    if missing := [q.text for q in queries if not q.size]:
+        raise GroceryError("without a size a small pack wins, so add one (1л, 500г, 10/1, or ~500г for about that much) to: " + "; ".join(missing))
+    sources, failed = gather(queries, args)
+    if not sources:
+        footer(sources, failed)
+        return 1
+    every = {s["chain"]: [find(q, s["products"]) for q in queries] for s in sources}
+    found = {chain: [[i for i in items if i["match"] == "ok"] for items in rows] for chain, rows in every.items()}
+    cost = {chain: [q.count * items[0]["price"] if items else None for q, items in zip(queries, rows)] for chain, rows in found.items()}
+    covered = lambda *chains: sum(any(cost[c][n] is not None for c in chains) for n in range(len(queries)))
+    total = lambda *chains: sum(min(prices) for n in range(len(queries)) if (prices := [cost[c][n] for c in chains if cost[c][n] is not None]))
+    ranked = sorted(sources, key=lambda s: (-covered(s["chain"]), total(s["chain"])))
+    pairs = sorted(combinations(cost, 2), key=lambda pair: (-covered(*pair), total(*pair)))
+    if args.json:
+        print(json.dumps({"items": [q.text for q in queries], "chains": [
+            {"chain": s["chain"], "store": s["store"], "instead_of": s.get("empty"), "updated": s["updated"], "total": total(s["chain"]), "found": covered(s["chain"]),
+             "products": [rows[:3] for rows in found[s["chain"]]]} for s in ranked],
+            "best_pair": {"chains": pairs[0], "total": total(*pairs[0]), "found": covered(*pairs[0])} if pairs else None, "not_compared": failed},
+            ensure_ascii=False, indent=1))
+        return 0
+    print(f"## Total for {len(queries)} item(s)")
+    for source in ranked:
+        chain = source["chain"]
+        absent = [q.text for q, price in zip(queries, cost[chain]) if price is None]
+        elsewhere = total(*cost) - sum(min(p[n] for p in cost.values() if p[n] is not None) for n, price in enumerate(cost[chain]) if price is not None)
+        print(f"- {place(source)}: {money(total(chain))} for {covered(chain)} of {len(queries)}"
+              + (f"; not found: {', '.join(absent)}" if absent else "") + (f" (what other shops have of these costs from {money(elsewhere)})" if elsewhere else ""))
+    best = ranked[0]["chain"]
+    if pairs:
+        pair = pairs[0]
+        more, saved = covered(*pair) - covered(best), total(best) - total(*pair)
+        if more or saved > 0:
+            print(f"\n## Two shops: {NAMES[pair[0]]} and {NAMES[pair[1]]}, {money(total(*pair))} for {covered(*pair)} of {len(queries)}"
+                  + (f", {more} more than {NAMES[best]} alone" if more else f", {money(saved)} less than {NAMES[best]} alone"))
+            for n, q in enumerate(queries):
+                if options_ := [(cost[c][n], c) for c in pair if cost[c][n] is not None]:
+                    print(f"- {q.text}: {NAMES[min(options_)[1]]}")
+    print("\n## What was compared. Check that each line is the product the user means")
+    for n, q in enumerate(queries):
+        print(f"{q.text}")
+        for source in ranked:
+            if items := found[source["chain"]][n]:
+                print(f"- {NAMES[source['chain']]}: {line(items[0])}")
+            elif near_ := every[source["chain"]][n]:
+                print(f"- {NAMES[source['chain']]}: not found; closest: {line(near_[0])}")
+    footer(ranked, failed)
+    return 0
+
+
+def command_stores(args) -> int:
+    failed = {}
+    for chain in args.chains:
+        try:
+            stores = stores_of(chain, args.fresh)
+        except GroceryError as error:
+            failed[chain] = str(error)
+            continue
+        text = " ".join(args.words)
+        shown = near(stores, text) if text else stores
+        print(f"\n## {NAMES[chain]}: {len(shown)} of {len(stores)}")
+        for store in shown:
+            print(f"- {chain}:{store['id']}  {store['name']}" + (f", {store['address']}" if store.get("address") else "") + (f" ({store['town']})" if store["town"] else ""))
+    for chain, why in failed.items():
+        print(f"\n{NAMES[chain]}: {why}")
+    return 1 if len(failed) == len(args.chains) else 0
+
+
+def command_chains(args) -> int:
+    for chain, name in NAMES.items():
+        print(f"- {chain}: {name}, {SITES[chain]}")
+    return 0
+
+
+def chain_list(text: str) -> list[str]:
+    chosen = [c.strip().lower() for c in text.split(",") if c.strip()]
+    if wrong := [c for c in chosen if c not in NAMES]:
+        raise argparse.ArgumentTypeError(f"unknown chain {', '.join(wrong)}; use {', '.join(NAMES)}")
+    return list(dict.fromkeys(chosen)) or list(NAMES)
+
+
+def store_key(text: str) -> str:
+    if text.partition(":")[0] not in NAMES or not text.partition(":")[2]:
+        raise argparse.ArgumentTypeError("use chain:id, as `stores` prints it")
+    return text
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
+    if hasattr(sys.stdin, "reconfigure"):
+        sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--chains", type=chain_list, default=list(NAMES), help="comma-separated; default: all")
+    common.add_argument("--fresh", action="store_true", help=f"ignore lists saved in the last {KEEP_HOURS} hours")
+    where = argparse.ArgumentParser(add_help=False)
+    where.add_argument("--near", default="", help="town, part of town or street; several with commas, the first that a chain has wins")
+    where.add_argument("--store", type=store_key, action="append", default=[], metavar="CHAIN:ID", help="this exact store")
+    where.add_argument("--json", action="store_true")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("chains").set_defaults(run=command_chains)
+    sub = commands.add_parser("stores", parents=[common])
+    sub.add_argument("words", nargs="*")
+    sub.set_defaults(run=command_stores)
+    sub = commands.add_parser("search", parents=[common, where])
+    sub.add_argument("words", nargs="+")
+    sub.add_argument("--limit", type=int, default=6)
+    sub.add_argument("--sort", choices=("price", "unit"), default="", help="default: price when a size is given, otherwise price per kg or litre")
+    sub.add_argument("--promo", action="store_true", help="only products on promotion")
+    sub.set_defaults(run=command_search)
+    sub = commands.add_parser("basket", parents=[common, where])
+    sub.add_argument("items", nargs="*")
+    sub.add_argument("--file", help="a list with one item per line, or - for standard input")
+    sub.set_defaults(run=command_basket)
+    # "-чоколадно" is an unwanted word, not an option
+    argv = [" " + a if re.match(r"-[^\W\d_a-zA-Z]|-[^\W_]+$", a) and not re.match(r"-h$", a) else a for a in (sys.argv[1:] if argv is None else argv)]
+    args = parser.parse_args(argv)
+    try:
+        return args.run(args)
+    except GroceryError as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
