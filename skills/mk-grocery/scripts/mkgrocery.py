@@ -76,6 +76,8 @@ UNITS = {"kgr": ("g", 1000), "kg": ("g", 1000), "gr": ("g", 1), "g": ("g", 1), "
 RANGE = re.compile(r"\d+(?:\.\d+)? ?- ?\d+(?:\.\d+)? ?(?:kgr|kg|gr|g|ml|l)(?![a-z])")  # diapers for 7-18 kg
 SIZE = re.compile(r"(?<![\d.])(?:(\d{1,2})\s*[*/]\s*)?(\d+(?:\.\d+)?)\s*(kgr|kg|gr|g|ml|cl|dl|lit|l)(?![a-z])\.?"
                   r"(?:\s*\+\s*(\d+(?:\.\d+)?)\s*(kgr|kg|gr|g|ml|cl|dl|lit|l)(?![a-z]))?")
+HALF = re.compile(r"(?<![\d.*/])([13])/([234]) ?(?=(?:kgr?|lit|l)(?![a-z]))")  # 1/2 l, but 6/1 l is six bottles
+AMOUNT = r"(\d{1,3}(?: \d{3})+(?:[.,]\d{1,2})?|[\d.,]*\d)"
 PIECES = re.compile(r"(?<![\d.])(\d{1,3})\s*/\s*1(?![\d.])|(?<![\d.])(\d{1,3})\s*(?:parcin\w*|parce|par|kom|kos|pcs)(?![a-z])")
 
 
@@ -101,10 +103,15 @@ def words(text: str) -> list[str]:
     return [w for w in re.findall(r"[a-z]+\.?|\d+(?:\.\d+)?%?", text) if w.strip(".")]
 
 
+def egg_class(text: str) -> bool:
+    """In "јајца 10/1 Л" the letter is the class of the eggs, not litres."""
+    return "jajc" in text and bool(PIECES.search(text))
+
+
 def size_of(text: str) -> tuple[str, float] | None:
     text = RANGE.sub(" ", re.sub(r"\s+", " ", letters(text)))
-    eggs = "jajc" in text and PIECES.search(text)  # in "10/1 Л" the letter is the class of the eggs
-    if not eggs and (m := SIZE.search(text)):
+    text = HALF.sub(lambda m: f"{int(m[1]) / int(m[2]):.3f} ", text)
+    if not egg_class(text) and (m := SIZE.search(text)):
         unit, factor = UNITS[m[3]]
         amount = float(m[2]) * factor * int(m[1] or 1)
         if m[4] and UNITS[m[5]][0] == unit:
@@ -119,9 +126,9 @@ def size_of(text: str) -> tuple[str, float] | None:
 def size_from_unit_price(price: float, unit_price: str) -> tuple[str, float] | None:
     """Without a size in the name, "100 гр = 10.00" tells it. "1 гр = 438" is a mistake of the shop."""
     text = re.sub(r"[:\s]+", " ", unit_price.lower().translate(LETTERS))
-    if m := re.search(r"\b(100|1) ?(kgr|kg|gr|g|ml|lit|l)\.? ?= ?([\d.,]*\d)", text):
+    if m := re.search(r"\b(100|1) ?(kgr|kg|gr|g|ml|lit|l)\.? ?= ?" + AMOUNT, text):
         per, unit, value = int(m[1]), m[2], number(m[3])
-    elif m := re.match(r"([\d.,]*\d) (100|1) ?(kgr|kg|gr|g|ml|lit|l)\b", text):
+    elif m := re.match(AMOUNT + r" (100|1) ?(kgr|kg|gr|g|ml|lit|l)\b", text):
         value, per, unit = number(m[1]), int(m[2]), m[3]
     else:
         return None
@@ -210,10 +217,10 @@ def table(text: str) -> list[list[str]]:
     return [[untagged(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)] for row in rows]
 
 
-def rows_on(text: str, number_: int, width: int) -> list[list[str]]:
-    """Only a first page may be empty, for a store without prices. Later ones would leave products out silently."""
+def rows_on(text: str, number_: int, width: int, more: bool) -> list[list[str]]:
+    """Only a single page may be empty, for a store without prices. Otherwise products would be left out silently."""
     rows = [row for row in table(text) if len(row) >= width]
-    if number_ > 1 and not rows:
+    if (number_ > 1 or more) and not rows:
         raise GroceryError(f"page {number_} of its list has no products")
     return rows
 
@@ -273,11 +280,12 @@ def vero_list(store: str) -> dict:
     while number_ < 100:
         text = page(f"{SITES['vero']}{store}_{number_}.html")
         when = when or updated(text)
-        for row in rows_on(text, number_, 10):
+        more = f'"{store}_{number_ + 1}.html"' in text
+        for row in rows_on(text, number_, 10, more):
             if row[3].lower() != "не":
                 items.append(product(row[0], number(row[1]), row[4], "", number(row[5]), row[8], row[9].split(" - ")[-1]))
         number_ += 1
-        if f'"{store}_{number_}.html"' not in text:
+        if not more:
             break
     return {"updated": when, "products": items}
 
@@ -342,6 +350,8 @@ def kam_list(store: str) -> dict:
             chunks: list[tuple] = []
             text = sheet.extract_text(visitor_text=lambda t, cm, tm, font, size, out=chunks: out.append(
                 (tm[4] * cm[0] + cm[4], tm[5] * cm[3] + cm[5], t)))
+            if pages and not any(t.strip() for _, _, t in pages[-1]):
+                raise GroceryError(f"page {len(pages)} of its PDF has no text")
             pages.append(chunks)
             when = when or updated(text)
     except pypdf.errors.PyPdfError as error:
@@ -369,7 +379,7 @@ def check_list(chain: str, store: str) -> dict:
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         texts = [first, *pool.map(one, range(2, last + 1))]
     items = []
-    for row in (row for n, text in enumerate(texts, 1) for row in rows_on(text, n, 6)):
+    for row in (row for n, text in enumerate(texts, 1) for row in rows_on(text, n, 6, last > 1)):
         if row[4].lower() != "не":
             row += [""] * 3
             items.append(product(row[0], number(row[6]) or number(row[1]), row[3], row[2], number(row[5]), row[7], row[8].split(" - ")[-1]))
@@ -391,7 +401,7 @@ def zur_list(chain: str, store: str) -> dict:
     with concurrent.futures.ThreadPoolExecutor(3) as pool:
         parts = [first, *pool.map(one, range(2, int(first["total_pages"]) + 1))]
     items = []
-    for row in (row for n, part in enumerate(parts, 1) for row in rows_on(part["html"], n, 7)):
+    for row in (row for n, part in enumerate(parts, 1) for row in rows_on(part["html"], n, 7, len(parts) > 1)):
         if row[5].lower() != "не":
             row += [""] * 3
             items.append(product(row[1], number(row[2]), row[4], row[3], number(row[6]), row[8], row[9].split(":")[-1]))
@@ -442,12 +452,14 @@ LISTS = {"vero": vero_list, "ramstore": ramstore_list, "kam": kam_list,
 
 
 def town_of(store: dict) -> str:
-    """The chains rarely name the town: a Skopje store is usually called after its part of the city. A street comes last."""
+    """The chains rarely name the town: a Skopje store is usually called after its part of the city. A street comes last, and
+    an address names the town after the street."""
     for text in (store.get("town", ""), store["name"], store.get("address", "")):
         have = f" {' '.join(words(text))} "
-        for town in TOWNS:
-            if f" {' '.join(words(town.replace('_', ' ')))} " in have:
-                return town.replace("_", " ").title()
+        towns = {town: have.rfind(f" {' '.join(words(town.replace('_', ' ')))} ") for town in (*TOWNS, "скопје")}
+        last = max(towns, key=towns.get)
+        if towns[last] >= 0:
+            return last.replace("_", " ").title()
         if any(f" {' '.join(words(area.replace('_', ' ')))} " in have for area in SKOPJE):
             return "Скопје"
     return ""
@@ -532,7 +544,7 @@ def both_ends(m: re.Match) -> str:
 class Query:
     def __init__(self, text: str):
         self.text = plain(text)
-        rest = re.sub(r"^\s*(\d{1,2})\s*[xх×]\s+(?=\D)", lambda m: setattr(self, "count", int(m[1])) or "", self.text, flags=re.I)
+        rest = re.sub(r"^\s*(\d{1,2})\s*[xх×]\s+(?=\S)", lambda m: setattr(self, "count", int(m[1])) or "", self.text, flags=re.I)
         self.count = getattr(self, "count", 1)
         rest = re.sub(r"(?<=\d)\s*[-‐-―−]\s*(?=\d)", "-", rest)
         self.about = "~" in rest
@@ -540,7 +552,9 @@ class Query:
         self.without = [w for part in re.findall(r"(?:^|\s)-([^\s-]\S*)", rest) for w in words(part)]
         rest = re.sub(r"(?:^|\s)-[^\s-]\S*", " ", rest)
         self.size = size_of(rest)
-        self.words = [w.rstrip(".") for w in words(PIECES.sub(" ", SIZE.sub(" ", RANGE.sub(both_ends, letters(rest)))))]
+        named = RANGE.sub(both_ends, letters(rest))
+        named = PIECES.sub(" ", named if egg_class(named) else SIZE.sub(" ", HALF.sub("1", named)))
+        self.words = [w.rstrip(".") for w in words(named)]
         if not self.words or not self.count:
             raise GroceryError(f"\"{self.text}\" names no product")
         named = [w for w in re.findall(r"[^\W\d_]+", rest) if len(w) > 1 and words(w) and words(w)[0] in self.words]
@@ -590,7 +604,7 @@ def per_unit(item: dict) -> float:
 
 def find(query: Query, items: list[dict], by: str = "") -> list[dict]:
     found = []
-    for item in {(i["name"], i["price"]): i for i in map(today, items)}.values():
+    for item in {(i["name"], i["price"], tuple(i["size"] or ())): i for i in map(today, items)}.values():
         if level := match(query, item):
             fits = query.fits_size(item)
             found.append(item | {"match": "ok" if level == 2 and fits else "size" if level == 2 else "words", "fits": fits})
@@ -633,9 +647,10 @@ def place(source: dict) -> str:
 
 
 def age(text: str) -> float | None:
-    for form, size in (("%Y-%m-%d", 10), ("%d/%m/%Y", 10), ("%d.%m.%Y", 10)):
+    date = re.match(r"[\d./-]*", text)[0]
+    for form in ("%Y-%m-%d", "%d/%m/%Y", "%d.%m.%Y"):
         try:
-            return (datetime.now() - datetime.strptime(text[:size], form)).days
+            return (datetime.now() - datetime.strptime(date, form)).days
         except ValueError:
             pass
     return None
