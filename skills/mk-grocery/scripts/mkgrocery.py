@@ -80,6 +80,10 @@ def plain(text: object) -> str:
     return re.sub(r"\s+", " ", "".join(c if c.isprintable() else " " for c in str(text or ""))).strip()
 
 
+def untagged(text: str) -> str:
+    return plain(html.unescape(re.sub(r"<[^>]+>", " ", text)))
+
+
 def letters(text: str) -> str:
     """Cyrillic and Latin spellings of one word become the same letters."""
     text = re.sub(r"(?<=\d)\s*[xх×]\s*(?=\d)", "*", text.lower())
@@ -105,7 +109,7 @@ def size_of(text: str) -> tuple[str, float] | None:
     if m := PIECES.search(text):
         count = int(m[1] or m[2])
         return ("pcs", float(count)) if count > 1 else None
-    return ("g", 1000.0) if re.search(r"(?<![a-z\d./] )(?<![a-z\d./])kgr?(?![a-z])|[a-z)] kgr?\.?(?: refus.*)?$", text) else None
+    return ("g", 1000.0) if re.search(r"(?<!\d)(?<!\d )\bkgr?\b", text) else None
 
 
 def size_from_unit_price(price: float, unit_price: str) -> tuple[str, float] | None:
@@ -193,7 +197,7 @@ def cached(name: str, fresh: bool, make):
 
 def table(text: str) -> list[list[str]]:
     rows = re.findall(r"<tr[^>]*>(.*?)</tr>", text, re.S | re.I)
-    return [[plain(html.unescape(re.sub(r"<[^>]+>", " ", cell))) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)] for row in rows]
+    return [[untagged(cell) for cell in re.findall(r"<td[^>]*>(.*?)</td>", row, re.S | re.I)] for row in rows]
 
 
 def options(text: str) -> list[dict]:
@@ -222,14 +226,15 @@ def product(name: str, price: float | None, about: str = "", unit_price: str = "
 
 
 def updated(text: str) -> str:
-    m = re.search(r"ажурирање[^0-9]{0,120}([0-9][0-9./-]{7,9}[ T]+[0-9:]{4,8}\s*(?:[AP]M)?)", re.sub(r"<[^>]+>", " ", text))
+    m = re.search(r"ажурирање\D{0,120}(\d[\d./-]{7,9}[ T]+[\d:]{4,8} ?(?:[AP]M)?)", untagged(text))
     return plain(m[1]) if m else ""
 
 
 def vero_stores() -> list[dict]:
     text = page(SITES["vero"])
-    found = re.findall(r'<a[^>]*href="(\d+)_1\.html"[^>]*>(.*?)</a>(.*?)(?=<a[^>]*href="\d+_1\.html"|$)', text, re.S)
-    return [{"id": key, "name": plain(re.sub(r"<[^>]+>", " ", name)), "address": plain(html.unescape(re.sub(r"<[^>]+>", " ", rest)))[:90]} for key, name, rest in found]
+    parts = re.split(r'href="(\d+)_1\.html"[^>]*>', text)[1:]
+    found = [(key, *rest.partition("</a>")[::2]) for key, rest in zip(parts[::2], parts[1::2])]
+    return [{"id": key, "name": untagged(name), "address": untagged(rest.rpartition("<a")[0] or rest)[:90]} for key, name, rest in found]
 
 
 def vero_list(store: str) -> dict:
@@ -248,9 +253,12 @@ def vero_list(store: str) -> dict:
 
 def ramstore_stores() -> list[dict]:
     text = page(SITES["ramstore"])
-    found = re.findall(r'<div class="store">\s*<h2>(.*?)</h2>(.*?)marketi/([a-z0-9-]+)/', text, re.S)
-    return [{"id": key, "name": plain(html.unescape(name)),
-             "address": plain(html.unescape(re.sub(r"<[^>]+>", " ", rest.split("</p>")[0]))).removeprefix("Адреса: ")} for name, rest, key in found]
+    found = []
+    for part in text.split('<div class="store">')[1:]:
+        if key := re.search(r"marketi/([a-z0-9-]+)/", part):
+            name, _, rest = part.partition("</h2>")
+            found.append({"id": key[1], "name": untagged(name), "address": untagged(rest.split("</p>")[0]).removeprefix("Адреса: ")})
+    return found
 
 
 def ramstore_list(store: str) -> dict:
@@ -368,7 +376,7 @@ def spar_word(word: str) -> str:
     """SPAR writes Macedonian in an old keyboard code. "_" stands for a letter that plain Latin does not tell."""
     if re.search("[А-Яа-яЃЌЅЏЉЊЈ]", word):
         return word.upper().translate(TO_SPAR)
-    word = re.sub("LJ", "_", re.sub("NJ|SH|CH|ZH", "_", word.upper())).translate(TO_SPAR)
+    word = re.sub("LJ|NJ|SH|CH|ZH", "_", word.upper()).translate(TO_SPAR)
     return re.sub("[SCZ]", "_", word)
 
 
@@ -764,7 +772,7 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_argument("--file", help="a list with one item per line, or - for standard input")
     sub.set_defaults(run=command_basket)
     # "-чоколадно" is an unwanted word, not an option
-    argv = [" " + a if re.match(r"-[^\W\d_a-zA-Z]|-[^\W_]+$", a) and not re.match(r"-h$", a) else a for a in (sys.argv[1:] if argv is None else argv)]
+    argv = [" " + a if re.match(r"-[^\W\d_]{2}", a) else a for a in (sys.argv[1:] if argv is None else argv)]
     args = parser.parse_args(argv)
     try:
         return args.run(args)
