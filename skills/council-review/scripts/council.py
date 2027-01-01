@@ -880,7 +880,7 @@ def reported_error(records: list[dict]) -> str:
         if record.get("type") in ("error", "turn.failed"):
             message = table(record, "error").get("message") or record.get("message")
             if isinstance(message, str) and message.strip():
-                return " ".join(message.split())[:200]
+                return " ".join(message.split())
     return ""
 
 
@@ -1029,6 +1029,7 @@ def run_member(
         answer = decoded
         if answer.strip():
             write_text(final, answer)
+    reported = reported_error(records)
     if member.get("usage"):
         if member["usage"] == "copilot":
             records = [r for r in [json_object(read_text(usage_path))] if r]
@@ -1042,17 +1043,17 @@ def run_member(
     elif code != 0:
         result["status"], result["error"] = "error", f"exit {code}; see {stderr_path.name}"
         tail = [line.strip() for line in read_text(stderr_path).splitlines() if line.strip()]
-        reported = reported_error(records)
-        source = stdout_path if reported else stderr_path
         if reported:
-            result["error"] = f"exit {code}: {reported}; see {source.name}"
-        if tail and not reported:
+            result["error"] = f"exit {code}: {reported[:200]}; see {stdout_path.name}"
+        elif tail:
             result["stderr_tail"] = tail[-1][:200]
-        if last := reported or (tail[-1] if tail else ""):
-            if quota := quota_error(last, datetime.now(timezone.utc)):
-                result["error"] = f"{quota[0]}; see {source.name}"
-                if quota[1]:
-                    result["quota_resets_at"] = quota[1]
+        quotas = [(quota, path) for text, path in ((reported, stdout_path), (tail[-1] if tail else "", stderr_path))
+                  if (quota := quota_error(text, datetime.now(timezone.utc)))]
+        if quotas:
+            quota, path = max(quotas, key=lambda found: bool(found[0][1]))  # the one that says when it resets
+            result["error"] = f"{quota[0]}; see {path.name}"
+            if quota[1]:
+                result["quota_resets_at"] = quota[1]
     elif member.get("native"):
         # The CLI's own review has its own format and no score; the host reads it in full.
         # Nothing is parsed from it: its labels ([P1], say) are not council severities, and a
