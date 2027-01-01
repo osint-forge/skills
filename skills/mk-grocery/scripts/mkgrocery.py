@@ -689,7 +689,7 @@ DISHES = {stem(w) for w in ("kolaci biskvit piroski kroketi kreker pogacici poga
 # The words after "|" count only before the food: a muesli bar with chocolate, but not chocolate with muesli.
 LOOKALIKES = {"puter": "kikirik orev orevi badem lesni indisk rastit telo leb tost baget pukank", "kaskaval": "rastit posen posno vegan", "siren": "rastit posen posno vegan tofu namaz krem",
               "cokolad": "puding kapucin toplo topla gotve cokoladiran preliv sejk | protein musli ovesn granol kukis kafe bar", "pavlak": "rastit piperk",
-              "mlek": "telo kosa lice kafe prav rastit soja soino sojno sojino badem oriz orizo kokos ovesn ovese sejk musli kupka"}
+              "mlek": "telo kosa lice kafe prav rastit soja soino sojno sojino badem oriz orizo kokos oves ovesn ovese sejk musli kupka"}
 EMPTY = {"sise", "gajba", "ambalaza"}  # a bottle or crate without the drink, when the name starts with it
 
 
@@ -712,8 +712,9 @@ def is_dish(query: Query, item: dict) -> bool:
         return any(w.startswith(r) if len(r) > 4 else w.rstrip(".") == r for r in roots.split() for w in those)
     if have and have[0] in EMPTY and not EMPTY & set(query.words):
         return True
+    asked = query.words[:next((n for n, w in enumerate(query.words) if n and w in WITH), None)]  # not the milk in "чоколадо со млеко"
     for food, roots in LOOKALIKES.items():
-        if query.dish or not any(w.startswith(food) and w[len(food):] in ENDINGS for w in query.words) or one_of(roots, query.words):
+        if query.dish or not any(w.startswith(food) and w[len(food):] in ENDINGS for w in asked) or one_of(roots, query.words):
             continue
         anywhere, _, before = roots.partition("|")
         start = next((n for n, w in enumerate(have) if w.startswith(food)), 0)
