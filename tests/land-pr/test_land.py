@@ -376,9 +376,10 @@ def test_wait_after_merge():
     hub.annotations = message
     code, out = call(hub, "status", "7", "--admin")
     check("a job without a runner is explained on the PR", code == 1 and "gh run rerun 11 --failed" in out, (code, out))
-    hub.runs = [lost, check_run("Lint", "COMPLETED", "FAILURE") | {"link": "https://github.com/o/r/actions/runs/11/job/23"}]
-    code, out = call(hub, "status", "7", "--admin")
-    check("only that job is rerun when another one failed", code == 1 and "gh run rerun --job 22 -R" in out and "--failed" not in out, (code, out))
+    for other in (("COMPLETED", "FAILURE"), ("IN_PROGRESS", None)):
+        hub.runs = [lost, check_run("Lint", *other) | {"link": "https://github.com/o/r/actions/runs/11/job/23"}]
+        code, out = call(hub, "status", "7", "--admin")
+        check(f"only that job is rerun when another one is {other}", code == 1 and "gh run rerun --job 22 -R" in out and "--failed" not in out, (code, out))
     after("checks cancelled by hand are a failure", 1, "(cancelled)", {merge: [[cancelled]]})
     after("a rewritten base branch is not followed", 1, "(cancelled)", {merge: [[cancelled]]}, tip=newer, relation="diverged")
     after("a base branch without checks is not a pass", 1, "NO CHECKS ran on main", {merge: [[]]})

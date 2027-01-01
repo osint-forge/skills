@@ -227,8 +227,8 @@ def never_started(snap: dict, item: dict, checks: list[dict]) -> str:
     except (LandError, ValueError, AttributeError, TypeError):
         return ""  # only a hint
     where = repo if snap["host"] == "github.com" else f"{snap['host']}/{repo}"
-    # --failed also reruns the jobs of the run that did fail, and those need a look first
-    real = any(c["bucket"] == "fail" and not c["cancelled"] and f"/actions/runs/{link[1]}/" in c["link"] for c in checks)
+    # --failed also reruns the jobs of the run that did fail or still may, and those need a look first
+    real = any(c["bucket"] in ("fail", "pending") and not c["cancelled"] and f"/actions/runs/{link[1]}/" in c["link"] for c in checks)
     which = f"--job {link[2]}" if real else f"{link[1]} --failed"
     return f"no runner was free, so it never started. Rerun it: gh run rerun {which} -R {where}"
 
