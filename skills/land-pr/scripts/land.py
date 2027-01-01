@@ -214,7 +214,7 @@ def plain(text: object) -> str:
     return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(text or ""))
 
 
-def never_started(snap: dict, item: dict) -> str:
+def never_started(snap: dict, item: dict, checks: list[dict]) -> str:
     """How to rerun a job that GitHub cancelled because it had no runner free. The change is not to blame."""
     link = re.search(r"/actions/runs/(\d+)/job/(\d+)", item["link"])
     if not (item["cancelled"] and link):
@@ -227,7 +227,10 @@ def never_started(snap: dict, item: dict) -> str:
     except (LandError, ValueError, AttributeError, TypeError):
         return ""  # only a hint
     where = repo if snap["host"] == "github.com" else f"{snap['host']}/{repo}"
-    return f"no runner was free, so it never started. Rerun it: gh run rerun {link[1]} --failed -R {where}"
+    # --failed also reruns the jobs of the run that did fail, and those need a look first
+    real = any(c["bucket"] == "fail" and not c["cancelled"] and f"/actions/runs/{link[1]}/" in c["link"] for c in checks)
+    which = f"--job {link[2]}" if real else f"{link[1]} --failed"
+    return f"no runner was free, so it never started. Rerun it: gh run rerun {which} -R {where}"
 
 
 def latest_checks(pull: dict) -> list[dict]:
@@ -457,7 +460,7 @@ def report(snap: dict, blockers: list[str], waiting: list[str], notes: list[str]
         counts[item["bucket"]] = counts.get(item["bucket"], 0) + 1
         if item["bucket"] == "fail":
             print(f"FAILED {plain(item['name'])}  {item['link']}")
-            if hint := never_started(snap, item):
+            if hint := never_started(snap, item, snap["checks"]):
                 print(f"  {hint}")
     print("checks: " + (", ".join(f"{n} {bucket}" for bucket, n in sorted(counts.items())) or "none"))
     for thread in open_threads(snap):
@@ -533,7 +536,7 @@ def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
         if failed and not superseded:
             for item in failed:
                 print(f"FAILED {plain(item['name'])}{' (cancelled)' if item['cancelled'] else ''}  {item['link']}")
-                if hint := never_started(snap, item):
+                if hint := never_started(snap, item, checks):
                     print(f"  {hint}")
             print(f"checks failed on {base} at {commit}")
             return EXIT_ACTION
