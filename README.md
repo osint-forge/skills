@@ -7,13 +7,16 @@ format, so it works in any agent that supports skills.
 
 ## Skills
 
-| Skill | What it does |
-|---|---|
-| [`mk-tech-shop-search`](skills/mk-tech-shop-search/) | Search, compare and price-check products across 11 Macedonian online shops: Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace. |
-| [`council-review`](skills/council-review/) | Run a read-only multi-model review through Claude Code, Codex, Antigravity and OpenCode (optionally Cursor, Copilot and more OpenCode models), then verify findings, disagreements and scores. |
-| [`land-pr`](skills/land-pr/) | Take a GitHub PR to merged: a review that fits the risk, fixes, CI, a guarded merge of the reviewed commit, and cleanup. |
-| [`whats-next`](skills/whats-next/) | Answer "what next?" with one checked recommendation, or say that nothing is worth doing, and remember what you turned down. |
-| [`prod-check`](skills/prod-check/) | Check a project's live services read-only: what is down, which log errors are new or worse, disk space, and how far production is behind `main`. |
+| Skill | What it does | Say something like |
+|---|---|---|
+| [`mk-tech-shop-search`](skills/mk-tech-shop-search/) | Search, compare and price-check products across 11 Macedonian online shops: Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace. | "Where in Macedonia is the RTX 5070 cheapest?", "Find me a laptop under 60,000 MKD" |
+| [`council-review`](skills/council-review/) | Run a read-only multi-model review through Claude Code, Codex, Antigravity and OpenCode (optionally Cursor, Copilot and more OpenCode models), then verify findings, disagreements and scores. | "Council review PR 12", "Get second opinions on this" |
+| [`land-pr`](skills/land-pr/) | Take a GitHub PR to merged: a review that fits the risk, fixes, CI, a guarded merge of the reviewed commit, and cleanup. | "Land PR 12", "Review it and merge it if it's fine" |
+| [`whats-next`](skills/whats-next/) | Answer "what next?" with one checked recommendation, or say that nothing is worth doing, and remember what you turned down. | "What next?", "What's the current state here?" |
+| [`prod-check`](skills/prod-check/) | Check a project's live services read-only: what is down, which log errors are new or worse, disk space, and how far production is behind `main`. | "Any issues on production?", "Anything in the logs?" |
+
+The phrases are only examples: the agent picks a skill from what you mean. You can also call one by
+name, for example `/land-pr` in Claude Code.
 
 The repository layout and test tooling support more skills; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
