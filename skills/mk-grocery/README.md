@@ -9,7 +9,8 @@ Karpoš?", "каде е најевтино млекото?", "what coffee is on 
 ## What it does
 
 - Reads the price lists that the chains publish by law: Vero, Ramstore, KAM, Stokomak, Žito,
-  DIM, ZUR and SPAR.
+  DIM, ZUR, SPAR and Elida, and the local chains Angro Marketing (Bitola, Demir Hisar), Futura
+  (Prilep) and Crvena Ruža (Strumica, Vasilevo, Radoviš) when you name one of their towns.
 - Finds the stores near you and says which chains have none there.
 - Adds up the list per chain, with what is missing, and finds the best pair of shops.
 - Compares packs by price per kilogram or litre, and shows promotions with their end date.
@@ -41,6 +42,8 @@ Or copy this directory into your agent's skills folder, for example
 | `stokomak.proverkanaceni.mk`, `zito.proverkanaceni.mk` | Stokomak, Žito |
 | `dim.marketceni.mk`, `ceni.zur.mk` | DIM, ZUR |
 | `api.prod.spar.mk` | SPAR |
+| `elida.proverkanaceni.mk`, `elida.com.mk` | Elida and the addresses of its stores |
+| `angromarketing.proverkanaceni.mk`, `futura.proverkanaceni.mk`, `crvenaruza.proverkanaceni.mk` | Angro Marketing, Futura, Crvena Ruža |
 
 Price lists are kept for six hours in the user's cache folder (`mk-grocery`), or in the folder
 that `MK_GROCERY_CACHE` names. Your shopping list stays on your computer, except that SPAR's

@@ -11,7 +11,7 @@ supports skills.
 | Skill | What it does | Say something like |
 |---|---|---|
 | [`mk-tech-shop-search`](skills/mk-tech-shop-search/) | Search, compare and price-check products across 11 Macedonian online shops: Setec, Neptun, Tehnomarket, Anhoch, Neksio, DDStore, Hivetec, Gjirafa50, ZirafaMall, Setra and the Ananas marketplace. | "Where in Macedonia is the RTX 5070 cheapest?", "Find me a laptop under 60,000 MKD" |
-| [`mk-grocery`](skills/mk-grocery/) | Compare grocery prices in eight Macedonian supermarket chains, for one product or a whole shopping list: Vero, Ramstore, KAM, Stokomak, Žito, DIM, ZUR and SPAR. | "Where is this shopping list cheapest?", "Каде е најевтино млекото?" |
+| [`mk-grocery`](skills/mk-grocery/) | Compare grocery prices in twelve Macedonian supermarket chains, for one product or a whole shopping list: Vero, Ramstore, KAM, Stokomak, Žito, DIM, ZUR, SPAR, Elida, Angro Marketing, Futura and Crvena Ruža. | "Where is this shopping list cheapest?", "Каде е најевтино млекото?" |
 | [`council-review`](skills/council-review/) | Run a read-only multi-model review through Claude Code, Codex, Antigravity and OpenCode (optionally Cursor, Copilot and more OpenCode models), then verify findings, disagreements and scores. | "Council review PR 12", "Get second opinions on this" |
 | [`land-pr`](skills/land-pr/) | Take a GitHub PR to merged: a review that fits the risk, fixes, CI, a guarded merge of the reviewed commit, and cleanup. | "Land PR 12", "Review it and merge it if it's fine" |
 | [`whats-next`](skills/whats-next/) | Answer "what next?" with one checked recommendation, or say that nothing is worth doing, and remember what you turned down. | "What next?", "What's the current state here?" |

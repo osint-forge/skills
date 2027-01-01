@@ -1,6 +1,6 @@
 ---
 name: mk-grocery
-description: Compare grocery prices across supermarkets in North Macedonia (Vero, Ramstore, KAM, Stokomak, Žito, DIM, ZUR, SPAR) from the price lists they publish every working day. Use whenever the user asks where food, drinks, household or baby products are cheapest in Macedonia, gives a shopping list, wants a basket total, asks which supermarket to go to, what is on promotion, or what milk, bread, eggs or another everyday product costs, in English or Macedonian (каде е најевтино, колку чини, список за пазарење). Not for electronics, appliances or other goods from online shops, and not for recipes alone.
+description: Compare grocery prices across supermarkets in North Macedonia (Vero, Ramstore, KAM, Stokomak, Žito, DIM, ZUR, SPAR, Elida, and locally Angro Marketing, Futura and Crvena Ruža) from the price lists they publish every working day. Use whenever the user asks where food, drinks, household or baby products are cheapest in Macedonia, gives a shopping list, wants a basket total, asks which supermarket to go to, what is on promotion, or what milk, bread, eggs or another everyday product costs, in English or Macedonian (каде е најевтино, колку чини, список за пазарење). Not for electronics, appliances or other goods from online shops, and not for recipes alone.
 license: MIT
 compatibility: uv, or Python 3.13+ (with pypdf for KAM); outbound HTTPS to the chains' sites listed in the README.
 ---
@@ -21,9 +21,13 @@ uv run <skill>/scripts/mkgrocery.py stores Карпош                # which s
 uv run <skill>/scripts/mkgrocery.py search млеко 1л --near "Карпош, Скопје"
 ```
 
+Three chains are local and are read only when `--near` names their town: Angro Marketing (Bitola,
+Demir Hisar), Futura (Prilep) and Crvena Ruža (Strumica, Vasilevo, Radoviš). Futura and Crvena
+Ruža only number their stores, so say that you do not know which store the prices are from.
+
 With several places, each chain uses the first one where it has a store. A chain without a
 store there is listed under "Not compared". `--store kam:42` picks an exact store. Stores of
-one chain nearly always have the same prices, but not the same products. Some publish no
+one chain mostly have the same prices, but not the same products. Some publish no
 prices: then another store of the chain is used, and you say so if you recommend it.
 
 ## 2. One product

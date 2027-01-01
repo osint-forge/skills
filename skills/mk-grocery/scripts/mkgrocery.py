@@ -37,13 +37,18 @@ KEEP_HOURS = 6  # the chains update once every working day, by 10:00
 STALE_DAYS = 4  # a weekend and a holiday are fine
 MIN_PRODUCTS = 200  # some stores publish an empty list
 NAMES = {"vero": "Vero", "ramstore": "Ramstore", "kam": "KAM", "stokomak": "Stokomak", "zito": "Žito",
-         "dim": "DIM", "zur": "ZUR", "spar": "SPAR"}
+         "dim": "DIM", "zur": "ZUR", "spar": "SPAR", "elida": "Elida", "angro": "Angro Marketing", "futura": "Futura",
+         "ruza": "Crvena Ruža"}
+# Chains in a few towns only: read when --near names one, and some do not say which store is where
+LOCAL = {"angro": ("битола", "демир_хисар"), "futura": ("прилеп",), "ruza": ("струмица", "василево", "радовиш")}
 SITES = {"vero": "https://pricelist.vero.com.mk/", "ramstore": "https://ramstore.com.mk/marketi/",
          "kam": "https://kam.com.mk/ceni-vo-marketi.nspx", "stokomak": "https://stokomak.proverkanaceni.mk/",
          "zito": "https://zito.proverkanaceni.mk/", "dim": "https://dim.marketceni.mk/", "zur": "https://ceni.zur.mk/",
-         "spar": "https://spar.mk/pricelist"}
+         "spar": "https://spar.mk/pricelist", "elida": "https://elida.proverkanaceni.mk/", "angro": "https://angromarketing.proverkanaceni.mk/",
+         "futura": "https://futura.proverkanaceni.mk/", "ruza": "https://crvenaruza.proverkanaceni.mk/"}
+ELIDA_STORES = "https://elida.com.mk/Company/Contact"
 SPAR_API = "https://api.prod.spar.mk/api/pricelists-web"
-TOWNS = ("берово битола богданци валандово велес виница гевгелија гостивар градско дебар делчево демир_капија демир_хисар "
+TOWNS = ("берово битола богданци валандово василево велес виница гевгелија гостивар градско дебар делчево демир_капија демир_хисар "
          "дојран кавадарци кичево кочани кратово крива_паланка крушево куманово македонски_брод македонска_каменица неготино "
          "облешево охрид пехчево прилеп пробиштип радовиш ресен росоман свети_николе струга струмица тетово чашка штип "
          "ново_село").split()
@@ -371,7 +376,7 @@ def check_stores(chain: str) -> list[dict]:
 
 
 def check_list(chain: str, store: str) -> dict:
-    """Stokomak and Žito share one system, with at most 100 products on a page."""
+    """Stokomak, Žito and smaller chains share one system, with at most 100 products on a page."""
     def one(n: int) -> str:
         return page(f"{SITES[chain]}index.php?{urllib.parse.urlencode({'org': store, 'search': '', 'perPage': 100, 'page': n})}")
     first = one(1)
@@ -384,6 +389,16 @@ def check_list(chain: str, store: str) -> dict:
             row += [""] * 3
             items.append(product(row[0], number(row[6]) or number(row[1]), row[3], row[2], number(row[5]), row[7], row[8].split(" - ")[-1]))
     return {"updated": updated(first), "products": items}
+
+
+def elida_stores() -> list[dict]:
+    """The price list only numbers the stores; the company's own site has the address of each number."""
+    parts = re.split(r"Елида бр\. ?(\d+)", untagged(page(ELIDA_STORES)))[1:]
+    found = {int(n): plain(re.sub(r"Тел: ?[\d-]*", "", rest.partition("Работно")[0]))[:110] for n, rest in zip(parts[::2], parts[1::2])}
+    if not found:
+        raise GroceryError("its list of addresses has changed")
+    return [store | {"address": found.get(int(n[1]), "") if (n := re.search(r"(\d+)$", store["name"])) else ""}
+            for store in check_stores("elida") if "Печива" not in store["name"]]  # bakeries without a list
 
 
 def zur_stores(chain: str) -> list[dict]:
@@ -445,10 +460,14 @@ def spar_search(store: str, word: str) -> list[dict | None]:
 
 STORES = {"vero": vero_stores, "ramstore": ramstore_stores, "kam": kam_stores, "spar": spar_stores,
           "stokomak": lambda: check_stores("stokomak"), "zito": lambda: check_stores("zito"),
-          "dim": lambda: zur_stores("dim"), "zur": lambda: zur_stores("zur")}
+          "dim": lambda: zur_stores("dim"), "zur": lambda: zur_stores("zur"), "elida": elida_stores,
+          "angro": lambda: check_stores("angro"), "ruza": lambda: check_stores("ruza"),
+          # the first stores have up to 12,000 products, which takes three times as long to read
+          "futura": lambda: sorted(check_stores("futura"), key=lambda store: store["id"] != "15")}
 LISTS = {"vero": vero_list, "ramstore": ramstore_list, "kam": kam_list,
          "stokomak": lambda s: check_list("stokomak", s), "zito": lambda s: check_list("zito", s),
-         "dim": lambda s: zur_list("dim", s), "zur": lambda s: zur_list("zur", s)}
+         "dim": lambda s: zur_list("dim", s), "zur": lambda s: zur_list("zur", s),
+         **{chain: lambda s, chain=chain: check_list(chain, s) for chain in ("elida", *LOCAL)}}
 
 
 def town_of(store: dict) -> str:
@@ -468,6 +487,8 @@ def town_of(store: dict) -> str:
 def stores_of(chain: str, fresh: bool) -> list[dict]:
     try:
         found = [store | {"town": town_of(store)} for store in cached(f"stores-{chain}", fresh, STORES[chain])]
+        towns = [town.replace("_", " ").title() for town in LOCAL.get(chain, ())]
+        found = [store if store["town"] or not towns else store | ({"town": towns[0]} if len(towns) == 1 else {"towns": towns}) for store in found]
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
         raise GroceryError(f"its list of stores has changed ({type(error).__name__})") from None
     if not found:
@@ -481,11 +502,19 @@ def near(stores: list[dict], text: str) -> list[dict]:
 
     def fits(store: dict, part: list[str]) -> bool:
         if part in towns:
-            return words(store["town"]) == part
+            return part in [words(town) for town in store.get("towns", [store["town"]])]
         have = words(f"{store['name']} {store.get('address', '')} {store['town']}")
         return all(any(h.startswith(w) for h in have) for w in part)
     found = [store for part in text.split(",") if words(part) for store in stores if fits(store, words(part))]
     return list({store["id"]: store for store in found}.values())
+
+
+def default_chains(near_: str, stores: list[str]) -> list[str]:
+    """Every chain with stores across the country, and a local one when its town or store is named."""
+    have = f" {' '.join(words(near_))} "
+    named = {wanted.partition(":")[0] for wanted in stores}
+    return [chain for chain in NAMES if chain not in LOCAL or chain in named
+            or any(f" {' '.join(words(town.replace('_', ' ')))} " in have for town in LOCAL[chain])]
 
 
 def candidates(chain: str, args) -> list[dict]:
@@ -643,6 +672,8 @@ def line(item: dict) -> str:
 
 def place(source: dict) -> str:
     store = source["store"]
+    if "towns" in store:
+        return f"{NAMES[source['chain']]}, {store['name']} (in {' or '.join(store['towns'])}: its site does not say which)"
     return f"{NAMES[source['chain']]}, {store['name']}" + (f" ({store['town']})" if store["town"] and words(store["town"])[0] not in words(store["name"]) else "")
 
 
@@ -675,7 +706,7 @@ def footer(sources: list[dict], failed: dict[str, str]) -> None:
         warn = "  OLD: say so" if old is not None and old > STALE_DAYS else ""
         print(f"- {place(source)}: list of {source['updated'][:19] or 'unknown date'}{warn}, {SITES[source['chain']]}")
         if "empty" in source:
-            print(f"  {source['empty']['name']} publishes no prices, so this is another store: the prices are nearly always the same, the range is not")
+            print(f"  {source['empty']['name']} publishes no prices, so this is another store: most prices are the same, the range is not")
     if failed:
         print("Not compared")
         for chain, why in failed.items():
@@ -785,7 +816,7 @@ def command_stores(args) -> int:
         shown = near(stores, text) if text else stores
         print(f"\n## {NAMES[chain]}: {len(shown)} of {len(stores)}")
         for store in shown:
-            print(f"- {chain}:{store['id']}  {store['name']}" + (f", {store['address']}" if store.get("address") else "") + (f" ({store['town']})" if store["town"] else ""))
+            print(f"- {chain}:{store['id']}  {store['name']}" + (f", {store['address']}" if store.get("address") else "") + (f" ({store['town'] or ' or '.join(store['towns'])})" if store["town"] or "towns" in store else ""))
     for chain, why in failed.items():
         print(f"\n{NAMES[chain]}: {why}")
     return 1 if len(failed) == len(args.chains) else 0
@@ -793,7 +824,8 @@ def command_stores(args) -> int:
 
 def command_chains(args) -> int:
     for chain, name in NAMES.items():
-        print(f"- {chain}: {name}, {SITES[chain]}")
+        towns = ", ".join(town.replace("_", " ").title() for town in LOCAL.get(chain, ()))
+        print(f"- {chain}: {name}, {SITES[chain]}" + (f" (only with --near {towns})" if towns else ""))
     return 0
 
 
@@ -817,7 +849,7 @@ def main(argv: list[str] | None = None) -> int:
     if hasattr(sys.stdin, "reconfigure"):
         sys.stdin.reconfigure(encoding="utf-8-sig", errors="replace")
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--chains", type=chain_list, default=list(NAMES), help="comma-separated; default: all")
+    common.add_argument("--chains", type=chain_list, help="comma-separated; default: all, and local chains when --near names their town")
     common.add_argument("--fresh", action="store_true", help=f"ignore lists saved in the last {KEEP_HOURS} hours")
     where = argparse.ArgumentParser(add_help=False)
     where.add_argument("--near", default="", help="town, part of town or street; several with commas, the first that a chain has wins")
@@ -842,6 +874,8 @@ def main(argv: list[str] | None = None) -> int:
     # "-чоколадно" is an unwanted word, not an option
     argv = [" " + a if re.match(r"-[^\W\d_]{2}", a) else a for a in (sys.argv[1:] if argv is None else argv)]
     args = parser.parse_args(argv)
+    if getattr(args, "chains", "") is None:
+        args.chains = default_chains(args.near, args.store) if hasattr(args, "near") else list(NAMES)
     try:
         return args.run(args)
     except GroceryError as error:
