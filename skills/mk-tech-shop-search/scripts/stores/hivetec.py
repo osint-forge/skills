@@ -330,7 +330,7 @@ class Hivetec:
                 log(f"  looks blocked ({e}); retrying once in 5s")
                 time.sleep(5)
                 continue
-            if r.status_code in (429, 502, 503, 504):
+            if r.status_code in (429, 502, 503, 504, 520, 521, 522, 523, 524):
                 if attempt == MAX_RETRIES:
                     if r.status_code == 429:
                         raise Blocked(f"HTTP 429 (rate limited) {r.url} after {MAX_RETRIES} attempts, "
