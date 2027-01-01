@@ -132,7 +132,7 @@ def test_quality():
     check("and several", best("компири 3кг", item("КОМПИР БЕЛ /КГР", 41)) == [("КОМПИР БЕЛ /КГР", 123)] and best("компири 3кг", item("КОМПИР 1КГР. РЕФУС", 41)) != [])
     check("the unit price tells it too", best("кашкавал 400г", item("КАШКАВАЛ МЕШАН ШТЕКА", 440, "1 кг = 440.00")) == [("КАШКАВАЛ МЕШАН ШТЕКА", 176)])
     check("a closed pack is not cut", not best("брашно 500г", item("БРАШНО Т-400 1КГ", 30)) and not best("пелени 7-18кг 60/1", item("ПЕЛЕНИ 7-18КГ 50/1", 30)))
-    check("nor one that only the unit price tells", not best("брашно 500г", item("БРАШНО Т-400", 40, "1 кг = 40.00")) and not best("шеќер 500г", item("ШЕЌЕР КРИСТАЛ 1/1", 40, "1 кг = 40.00")))
+    check("nor one that only the unit price tells", not best("брашно 500г", item("БРАШНО Т-400", 40, "1 кг = 40.00")) and not best("шеќер 500г", item("ШЕЌЕР КРИСТАЛ 1/1", 40, "1 кг = 40.00"), item("ШЕЌЕР КРИСТАЛ КГ 1/1", 50)))
     shown = g.line(g.find(g.Query("мелено месо 500г"), [item("МЕЛЕНО МЕСО кгр", 389, regular=450, until=SOON)])[0])
     check("it is said", "194.50 MKD" in shown and "389 MKD per kg" in shown and "sold by weight" in shown and "normally 225 MKD" in shown, shown)
     check("a tomato is not ketchup", best("домати 1кг", item("КЕЧАП ДОМАТЕН 1кг", 69), item("ДОМАТ РОЗЕВ 1КГР.", 149)) == [("ДОМАТ РОЗЕВ 1КГР.", 149)])
@@ -146,7 +146,7 @@ def test_quality():
     check("and are marked when nothing else is there", "CHECK" in g.line(g.find(g.Query("путер 250г"), [item("КОЛАЧИ ПУТЕР 250ГР", 49)])[0])
           and "CHECK" not in g.line(g.find(g.Query("колачи путер 250г"), [item("КОЛАЧИ ПУТЕР 250ГР", 49)])[0]))
     check("a brand in both alphabets", best("coca cola 2л", item("КОКА КОЛА 2Л", 92)) and best("кока кола 2л", item("COCA COLA 2L", 92)))
-    check("SPAR is asked for the clearest word first", g.Query("coca cola zero 1.5l").clearest == ["koka", "kola", "zero"], g.Query("coca cola zero 1.5l").clearest)
+    check("SPAR is asked for the clearest word first", g.Query("coca cola zero 1.5l").clearest == ["koka", "kola", "zero", "coca", "cola"], g.Query("coca cola zero 1.5l").clearest)
     search, tried = g.spar_search, []
 
     def crowded(store, word):
@@ -158,10 +158,17 @@ def test_quality():
     code, out = run("search", "coca cola zero 1.5l", "--chains", "spar", "--fresh")
     check("and for the next one when there are too many", code == 0 and tried == ["koka", "kola", "zero"] and "KOKA KOLA ZERO" in out, (tried, out))
     tried.clear()
-    check("or it says so, and asks for each word once", "too many" in run("basket", "coca cola 1l", "coca cola 2l", "--chains", "spar", "--fresh")[1] and sorted(tried) == ["koka", "kola"], tried)
+    check("or it says so, and asks for each word once", "too many" in run("basket", "coca cola 1l", "coca cola 2l", "--chains", "spar", "--fresh")[1] and tried == ["koka", "kola", "coca"], tried)
     tried.clear()
     run("search", "coca cola", "--chains", "spar")
     check("too many is remembered", not tried, tried)
+    shelf = {"kola": [item("KOKA KOLA 1L", 60) | {"id": 1}]}
+    g.spar_search = lambda store, word: tried.append(word) or shelf.get(word, [])
+    code, out = run("basket", "coca cola 1l", "KOLA 1L", "kola 1l", "--chains", "spar", "--fresh")
+    check("nothing found: the next word is asked, and each only once", code == 0 and "for 3 of 3" in out and tried == ["koka", "kola"], (tried, out))
+    tried.clear()
+    run("search", "heineken", "--chains", "spar", "--fresh")
+    check("the other spelling is asked last", tried == ["hajneken", "heineken"], tried)
     g.spar_search = search
 
 
@@ -187,9 +194,12 @@ def test_short_lists():
 
     def broken(store):
         if store not in sizes:
-            raise g.GroceryError("HTTP 503")
+            raise failure
         return short(store)
-    short, g.LISTS["vero"] = g.LISTS["vero"], broken
+    short, g.LISTS["vero"], failure = g.LISTS["vero"], broken, ValueError("not JSON")
+    code, out = run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово", "--fresh")
+    check("nor does an unreadable one", code == 0 and "only 5 products" in out, out)
+    failure = g.GroceryError("HTTP 503")
     code, out = run("search", "млеко 1л", "--chains", "vero", "--near", "Аеродром, Тетово", "--fresh")
     check("a failing store does not lose a short list", code == 0 and "Vero, ВЕРО 1" in out and "only 5 products" in out, out)
     sizes = {"94": 250}
@@ -221,7 +231,7 @@ def test_local():
 def test_text():
     for text, size in {"МЛЕКО 1Л": ("ml", 1000), "СОК 0,25л": ("ml", 250), "ПИВО 6x0.5Л": ("ml", 3000), "МИЛКФРИШ 4х100гр": ("g", 400), "400g+80g": ("g", 480),
                        "ЈАЈЦА 10/1 М": ("pcs", 10), "ПЕЛЕНИ 7-18КГ 60/1": ("pcs", 60), "ПЕЛЕНИ 7-18 КГ/16ПАР.": ("pcs", 16), "ПЕЛЕНИ 7–18КГ 60/1": ("pcs", 60), "ПЕЛЕНИ 7  -  18 КГ 50/1": ("pcs", 50), "БАНАНИ ЗРЕЛИ КГ": ("g", 1000),
-                       "БАНАНИ кгр РЕФУС": ("g", 1000), "МЛЕКО 2.8% 1л": ("ml", 1000), "ЈАЈЦА 10/1 Л": ("pcs", 10), "КОКТА 6/1Л": ("ml", 6000), "МЛЕКО 1/2 Л": ("ml", 500), "КАФЕ 1/4КГ": ("g", 250), "ЛАМПИОНИ 1/2 10ЦМ": None, "КОКА КОЛА 2Х1.250МЛ": ("ml", 2500), "REXONA DEO 48H 50ML": ("ml", 50), "REXONA 48 H 50ML": ("ml", 50), "VODA 6 x 1.5L": ("ml", 9000), "KOKA KOLA 2h1.25L": ("ml", 2500), "WC 1/1": None, "ТОРТА 350": None, "ГОЛЕМ ЛЕБ": None}.items():
+                       "БАНАНИ кгр РЕФУС": ("g", 1000), "МЛЕКО 2.8% 1л": ("ml", 1000), "ЈАЈЦА 10/1 Л": ("pcs", 10), "КОКТА 6/1Л": ("ml", 6000), "МЛЕКО 1/2 Л": ("ml", 500), "КАФЕ 1/4КГ": ("g", 250), "ЛАМПИОНИ 1/2 10ЦМ": None, "КОКА КОЛА 2Х1.250МЛ": ("ml", 2500), "REXONA DEO 48H 50ML": ("ml", 50), "REXONA 48 H 50ML": ("ml", 50), "REXONA 48H50ML": ("ml", 50), "PIVO 6h0.5L": ("ml", 3000), "VODA 6 x 1.5L": ("ml", 9000), "KOKA KOLA 2h1.25L": ("ml", 2500), "WC 1/1": None, "ТОРТА 350": None, "ГОЛЕМ ЛЕБ": None}.items():
         check(f"size of {text}", g.size_of(text) == size, g.size_of(text))
     for text, value in {"1299": 1299, "12.50": 12.5, "12,50 ден.": 12.5, "1,140ден.": 1140, "1.299,00": 1299, "1,299.00": 1299, "1 299,00": 1299, "16999.00": 16999, "129.00 -30.27%": 129, "": None}.items():
         check(f"the price {text}", g.number(text) == value, g.number(text))

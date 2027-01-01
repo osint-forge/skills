@@ -99,7 +99,8 @@ def untagged(text: str) -> str:
 
 def letters(text: str) -> str:
     """Cyrillic and Latin spellings of one word become the same letters."""
-    text = re.sub(r"(?<=\d)(?: ?[xх×] ?|h)(?=\d)", "*", " ".join(text.lower().split()))
+    # SPAR writes 6h0.5L, but 48h50ml is how long a deodorant lasts
+    text = re.sub(r"(?<=\d)(?: ?[xх×] ?|(?<!24)(?<!48)(?<!72)(?<!96)h)(?=\d)", "*", " ".join(text.lower().split()))
     return re.sub(r"(?<=\d),(?=\d)", ".", re.sub("[‐-―−]", "-", text)).translate(LETTERS)
 
 
@@ -112,8 +113,9 @@ def words(text: str) -> tuple[str, ...]:
     return tuple(BRANDS.get(w, w) for w in re.findall(r"[a-z]+\.?|\d+(?:\.\d+)?%?", text) if w.strip("."))
 
 
-# Without "кг" in the name, these are packs of a kilogram
-PACKED = re.compile(r"\b(?:1 ?k|1/1)\b|\b(?:brasn|seker|sol\b|oriz|griz|jogurt|mlek|kafe|testenin|makaron|deterg|prasok)")
+PACK = re.compile(r"\b(?:1 ?k|1/1)\b")
+# Without "кг" in the name, these are packs of a kilogram too
+PACKED = re.compile(r"\b(?:brasn|seker|sol\b|oriz|griz|jogurt|mlek|kafe|testenin|makaron|deterg|prasok)")
 
 
 def by_weight(name: str, size: tuple | None) -> bool:
@@ -121,7 +123,7 @@ def by_weight(name: str, size: tuple | None) -> bool:
     text = RANGE.sub(" ", letters(name))
     if not size or tuple(size) != ("g", 1000):
         return False
-    return "refus" in text or not SIZE.search(text) and (bool(re.search(r"\bkgr?\b", text)) or not PACKED.search(text))
+    return "refus" in text or not SIZE.search(text) and not PACK.search(text) and (bool(re.search(r"\bkgr?\b", text)) or not PACKED.search(text))
 
 
 def egg_class(text: str) -> bool:
@@ -562,10 +564,13 @@ def spar_products(store: str, query: "Query", fresh: bool, done: dict) -> list[d
         except TooMany:
             return None
     for word in query.clearest:
-        if word not in done:
-            done[word] = cached(f"spar-{store}-{word}", fresh, lambda w=word: search(w))
-        if done[word] is not None:
-            return done[word]
+        key = spar_word(word)
+        if key not in done:
+            done[key] = cached(f"spar-{store}-{key}", fresh, lambda w=word: search(w))
+        if done[key]:
+            return done[key]
+    if any(done[spar_word(word)] is not None for word in query.clearest):
+        return []
     raise GroceryError(f"too many products for \"{query.text}\": use a more specific word")
 
 
@@ -579,7 +584,10 @@ def load(chain: str, queries: list["Query"], args) -> dict:
             return {"chain": chain, "store": store, "updated": store.get("updated", ""), "products": list(items.values())}
 
         def whole(store: dict) -> dict:
-            result = LISTS[chain](store["id"])
+            try:
+                result = LISTS[chain](store["id"])
+            except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
+                raise GroceryError(f"its price list has changed ({type(error).__name__})") from None
             return result | {"products": [item for item in result["products"] if item]}
 
         def hours(result: dict) -> int:
@@ -632,10 +640,12 @@ class Query:
         self.words = [w.rstrip(".") for w in words(named)]
         if not self.words or not self.count:
             raise GroceryError(f"\"{self.text}\" names no product")
-        named = [BRANDS.get(w.lower(), w) for w in re.findall(r"[^\W\d_]+", rest) if len(w) > 1 and words(w) and words(w)[0] in self.words]
+        named = [w for w in re.findall(r"[^\W\d_]+", rest) if len(w) > 1 and words(w) and words(w)[0] in self.words]
         self.dish = any({w, stem(w)} & DISHES for w in self.words)
         # for SPAR's search: first the word with the most letters that its old code tells for certain
-        self.clearest = [stem(w) for w in sorted(dict.fromkeys(named or [self.words[0]]), key=lambda w: (-len(spar_word(stem(w)).replace("_", "")), -len(w)))]
+        spelled = dict.fromkeys(BRANDS.get(w.lower(), w) for w in named or [self.words[0]])
+        self.clearest = [stem(w) for w in sorted(spelled, key=lambda w: (-len(spar_word(stem(w)).replace("_", "")), -len(w)))]
+        self.clearest += [stem(w) for w in named if w.lower() in BRANDS]  # SPAR has not used these spellings so far
 
     def fits_size(self, item: dict) -> bool:
         if not self.size:
