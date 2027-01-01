@@ -685,10 +685,11 @@ DISHES = {stem(w) for w in ("kolaci biskvit piroski kroketi kreker pogacici poga
                             "napolitanki vafla vafli torti keks sampon sapun").split()} | {"torta"}
 
 
-# What else is sold under the name of a food: peanut butter, cocoa mixes, body milk, vegetable "cheese"
-LOOKALIKES = {"puter": "kikirik orev badem lesnik indisk rastit telo leb tost baget pukank", "kaskaval": "rastit posen vegan", "siren": "rastit posen vegan namaz krem",
-              "cokolad": "puding kapucin toplo topla gotve cokoladiran preliv protein musli ovesn granol kukis sejk kafe bar", "pavlak": "rastit piperk",
-              "mlek": "telo kosa lice kafe prav rastit soino sojino bademov ovesn sejk"}
+# What else is sold under the name of a food: peanut butter, cocoa mixes, body milk, vegetable "cheese".
+# The words after "|" count only before the food: a muesli bar with chocolate, but not chocolate with muesli.
+LOOKALIKES = {"puter": "kikirik orev orevi badem lesni indisk rastit telo leb tost baget pukank", "kaskaval": "rastit posen vegan", "siren": "rastit posen vegan namaz krem",
+              "cokolad": "puding kapucin toplo topla gotve cokoladiran preliv sejk | protein musli ovesn granol kukis kafe bar", "pavlak": "rastit piperk",
+              "mlek": "telo kosa lice kafe prav rastit soino sojino bademov ovesn sejk musli"}
 EMPTY = {"sise", "gajba", "ambalaza"}  # a bottle or crate without the drink, when the name starts with it
 
 
@@ -711,8 +712,13 @@ def is_dish(query: Query, item: dict) -> bool:
         return any(w.startswith(r) if len(r) > 4 else w.rstrip(".") == r for r in roots.split() for w in those)
     if have and have[0] in EMPTY and not EMPTY & set(query.words):
         return True
-    if any(one_of(roots, have) and not one_of(roots, query.words) for food, roots in LOOKALIKES.items() if any(w.startswith(food) for w in query.words)):
-        return True
+    for food, roots in LOOKALIKES.items():
+        if not any(w.startswith(food) and w[len(food):] in ENDINGS for w in query.words) or one_of(roots, query.words):
+            continue
+        anywhere, _, before = roots.partition("|")
+        start = next((n for n, w in enumerate(have) if w.startswith(food)), 0)
+        if one_of(anywhere, have) or one_of(before, have[:start]):
+            return True
     return not query.dish and any({w, stem(w)} & DISHES for w in have[:have.index("za") if "za" in have else None])
 
 
