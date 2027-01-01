@@ -142,7 +142,8 @@ batteries or mounts. Sorted by price, hits with every query word come first, the
 ones, then accessories unless the query asks for one; each group starts again from its
 cheapest, and the footer counts the last two. The loose ones are mostly other products that
 share a word, but can hold the right one under a translated name, so look there too before
-you name the cheapest.
+you name the cheapest (`--show 0` when the footer says that some are not shown). With `--q`, a
+hit needs the words of one query only, so a general noun brings its cheap hits to the top.
 
 Search is for recall. Membership comes from step 3.
 

@@ -152,7 +152,11 @@ ids = [r["id"] for r in d["results"]]
 check("a hit without every query word comes after the products and before the accessories",
       d["loose_last"] == 1 and len(ids) > 3 and ids[-3:] == ["loose", "acc1", "acc0"], ids)
 rc, out, err, dt = run(["search", "galaxy a56", *A56_ALT])
-check("the footer counts it", "without every query word: 1" in out, out[-300:])
+check("the footer counts it", "have them: 1;" in out, out[-300:])
+rc, out, err, dt = run(["search", "galaxy a56", "--show", "1", *A56_ALT])
+check("the footer says when the table leaves it out", "have them: 1 (1 not shown" in out, out[-300:])
+rc, d, err, dt = js(["search", "galaxy a56", "--max-price", "100", *A56_ALT])
+check("it is counted when nothing else is left", d["count"] == d["loose_last"] == 1, (d["count"], d["loose_last"]))
 rc, d, err, dt = js(["search", "galaxy a56", "--sort", "title", *A56_ALT])
 check("another sort order is left alone", d["accessories_last"] == 0 and d["results"][0]["id"] == "acc0",
       [r["title"] for r in d["results"]])

@@ -2716,7 +2716,7 @@ def cmd_search(ctx, a):
         loose = {id(r) for r in kept if id(r) not in accessories and not _passes_strict(r, queries)}
         kept.sort(key=lambda r: (id(r) in accessories, id(r) in loose))
         last = sum(id(r) in accessories for r in kept)
-        loose_last = len(loose) if len(loose) + last < len(kept) else 0
+        loose_last = len(loose)
     env = {"command": "search", "accessories_last": last, "loose_last": loose_last, "generated_at": now_iso(), "query": queries[0] if len(queries) == 1 else queries,
            "queries": queries, "filters": _filters_dict(a), "member_prices": MEMBER_PRICES, "dropped": dropped,
            "total_before_filters": total, "count": len(kept), "stores": statuses,
@@ -2747,7 +2747,10 @@ def _emit_listing(env, a, kept, statuses, noun):
         if wrote:
             print(f"wrote {len(kept)} {noun} to {', '.join(wrote)}")
         last, loose = env.get("accessories_last"), env.get("loose_last")
-        print(footer_line(statuses, len(kept), noun) + (f"; listed after them, without every query word: {loose}" if loose else "")
+        unseen = min(loose or 0, max(0, len(kept) - (last or 0) - a.show)) if a.show > 0 else 0
+        print(footer_line(statuses, len(kept), noun)
+              + (f"; without every query word, listed after any that have them: {loose}" if loose else "")
+              + (f" ({unseen} not shown: --show 0)" if unseen else "")
               + (f"; accessories listed last: {last}" if last else "")
               + _dropped_note(env.get("dropped")))
     sys.stdout.flush()
