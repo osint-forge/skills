@@ -99,7 +99,7 @@ def untagged(text: str) -> str:
 
 def letters(text: str) -> str:
     """Cyrillic and Latin spellings of one word become the same letters."""
-    text = re.sub(r"(?<=\d)\s*[xх×h]\s*(?=\d)", "*", text.lower())
+    text = re.sub(r"(?<=\d) ?[xх×h] ?(?=\d)", "*", " ".join(text.lower().split()))
     return re.sub(r"(?<=\d),(?=\d)", ".", re.sub("[‐-―−]", "-", text)).translate(LETTERS)
 
 
@@ -547,22 +547,22 @@ def candidates(chain: str, args) -> list[dict]:
     return [*found[:3], *[s for s in usual if s not in found][:3]]
 
 
+def spar_products(store: str, query: "Query", fresh: bool) -> list[dict]:
+    for word in query.clearest:
+        try:
+            return cached(f"spar-{store}-{word}", fresh, lambda w=word: [item for item in spar_search(store, w) if item])
+        except TooMany as error:
+            problem = error
+    raise problem
+
+
 def load(chain: str, queries: list["Query"], args) -> dict:
     """One store of a chain, with everything that the queries could match."""
     stores = candidates(chain, args)
     try:
         if chain == "spar":
-            store, items = stores[0], {}
-            for query in queries:
-                for word in query.clearest:
-                    try:
-                        found = cached(f"spar-{store['id']}-{word}", args.fresh, lambda w=word: [i for i in spar_search(store["id"], w) if i])
-                    except TooMany:
-                        if word == query.clearest[-1]:
-                            raise
-                        continue
-                    items |= {item["id"]: item for item in found}
-                    break
+            store = stores[0]
+            items = {item["id"]: item for query in queries for item in spar_products(store["id"], query, args.fresh)}
             return {"chain": chain, "store": store, "updated": store.get("updated", ""), "products": list(items.values())}
 
         def whole(store: dict) -> dict:
@@ -630,7 +630,7 @@ def stem(word: str) -> str:
 
 
 # The same word with another ending, or with the brand stuck to it. Not доматен for домат.
-ENDING = re.compile(r"(?:[aeiou]|ta|to|te|ti|ot|ite|ovi|.{5,})?")
+ENDINGS = {"", *"aeiou", "ta", "to", "te", "ti", "ot", "ite", "ovi"}
 # A cake with butter is not butter, and a pastry with cheese is not cheese
 DISHES = {stem(w) for w in ("kolaci biskvit piroski kroketi kreker pogacici pogaci burek kroasan sendvic pica margarin cips flips snek sladoled napolitanka "
                             "napolitanki vafla vafli torta keks sampon sapun").split()}
@@ -643,7 +643,8 @@ def has(word: str, have: tuple[str, ...], related: bool = False) -> bool:
     if len(word) <= 3:
         return word in have
     root = stem(word)
-    return any(h.startswith(root) and (related or ENDING.fullmatch(h[len(root):].rstrip("."))) for h in have)
+    rest = [h[len(root):].rstrip(".") for h in have if h.startswith(root)]
+    return any(related or end in ENDINGS or len(end) >= 5 for end in rest)
 
 
 def is_dish(query: Query, item: dict) -> bool:
