@@ -214,23 +214,21 @@ def plain(text: object) -> str:
     return re.sub(r"[\s\x00-\x1f\x7f-\x9f]+", " ", str(text or ""))
 
 
-def never_started(snap: dict, item: dict, checks: list[dict]) -> str:
+def never_started(snap: dict, item: dict) -> str:
     """How to rerun a job that GitHub cancelled because it had no runner free. The change is not to blame."""
-    link = re.search(r"/actions/runs/(\d+)/job/(\d+)", item["link"])
+    link = re.search(r"/actions/runs/\d+/job/(\d+)", item["link"])
     if not (item["cancelled"] and link):
         return ""
     repo = f"{snap['owner']}/{snap['name']}"
     try:
-        notes = json.loads(gh("api", "--hostname", snap["host"], f"repos/{repo}/check-runs/{link[2]}/annotations"))
+        notes = json.loads(gh("api", "--hostname", snap["host"], f"repos/{repo}/check-runs/{link[1]}/annotations"))
         if not any("not acquired by Runner" in str(note.get("message")) for note in notes):
             return ""
     except (LandError, ValueError, AttributeError, TypeError):
         return ""  # only a hint
     where = repo if snap["host"] == "github.com" else f"{snap['host']}/{repo}"
-    # --failed also reruns the jobs of the run that did fail or still may, and those need a look first
-    real = any(c["bucket"] in ("fail", "pending") and not c["cancelled"] and f"/actions/runs/{link[1]}/" in c["link"] for c in checks)
-    which = f"--job {link[2]}" if real else f"{link[1]} --failed"
-    return f"no runner was free, so it never started. Rerun it: gh run rerun {which} -R {where}"
+    # Not --failed: it also reruns the jobs that did fail, and those need a look first
+    return f"no runner was free, so it never started. Rerun it: gh run rerun --job {link[1]} -R {where}"
 
 
 def latest_checks(pull: dict) -> list[dict]:
@@ -460,7 +458,7 @@ def report(snap: dict, blockers: list[str], waiting: list[str], notes: list[str]
         counts[item["bucket"]] = counts.get(item["bucket"], 0) + 1
         if item["bucket"] == "fail":
             print(f"FAILED {plain(item['name'])}  {item['link']}")
-            if hint := never_started(snap, item, snap["checks"]):
+            if hint := never_started(snap, item):
                 print(f"  {hint}")
     print("checks: " + (", ".join(f"{n} {bucket}" for bucket, n in sorted(counts.items())) or "none"))
     for thread in open_threads(snap):
@@ -536,7 +534,7 @@ def wait_for_base(snap: dict, args: argparse.Namespace, start: float) -> int:
         if failed and not superseded:
             for item in failed:
                 print(f"FAILED {plain(item['name'])}{' (cancelled)' if item['cancelled'] else ''}  {item['link']}")
-                if hint := never_started(snap, item, checks):
+                if hint := never_started(snap, item):
                     print(f"  {hint}")
             print(f"checks failed on {base} at {commit}")
             return EXIT_ACTION
