@@ -28,7 +28,8 @@ Ruža only number their stores, so say that you do not know which store the pric
 With several places, each chain uses the first one where it has a store. A chain without a
 store there is listed under "Not compared". `--store kam:42` picks an exact store. Stores of
 one chain mostly have the same prices, but not the same products. Some publish no
-prices: then another store of the chain is used, and you say so if you recommend it.
+prices, or on a holiday only the promotions: then another store of the chain is used, and you say
+so if you recommend it. If no store has a full list, the output says "only N products".
 
 ## 2. One product
 
@@ -41,6 +42,8 @@ name starts with your word come before the others. `--sort price` or `--sort uni
 - Use few words: names are short and abbreviated, so `кафе 200г` finds more than `мелено кафе 200г`.
 - Sizes: `1л`, `500г`, `10/1` (ten pieces), or `~400г` for anything within a quarter of it. Many
   packs are a little smaller than the round number, such as 900 g of sugar: `~` finds them too.
+- Cheese, meat, fruit and vegetables are often sold by weight. Ask for the amount you want
+  (`кашкавал 400г`): the price is then for that amount, marked "sold by weight".
 - Leave words out with a minus: `"млеко 1л -чоколадно"`.
 - `--promo` shows promotions only, `--chains vero,kam` fewer chains, `--limit 15` more results.
 
@@ -55,8 +58,8 @@ uv run <skill>/scripts/mkgrocery.py basket --near Карпош --file list.txt  
 ```
 
 **Then read "What was compared" line by line before you trust a total.** The cheapest match is
-often something else: cheese croquettes for cheese, a broken-rice pack for rice, a shampoo
-with milk. Exclude those words or make the item more specific, and run it again until every
+often something else: a vegetable fat for cheese, a broken-rice pack for rice, a shampoo
+with milk. Lines marked CHECK are probably wrong. Exclude those words or make the item more specific, and run it again until every
 line is what the user would put in the cart. It takes a second, because the lists are saved.
 
 An item that a chain does not have makes its total look low. Compare totals only between

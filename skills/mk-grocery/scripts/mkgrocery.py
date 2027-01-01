@@ -17,6 +17,7 @@ An item is "[N x] words [size] [-unwanted]", for example: "2x млеко 1л -ч
 """
 import argparse
 import concurrent.futures
+import functools
 import hashlib
 import html
 import http.client
@@ -35,7 +36,7 @@ from pathlib import Path
 
 KEEP_HOURS = 6  # the chains update once every working day, by 10:00
 STALE_DAYS = 4  # a weekend and a holiday are fine
-MIN_PRODUCTS = 200  # some stores publish an empty list
+FULL_LIST = 1000  # some stores publish nothing, or only what is on promotion that day
 NAMES = {"vero": "Vero", "ramstore": "Ramstore", "kam": "KAM", "stokomak": "Stokomak", "zito": "Žito",
          "dim": "DIM", "zur": "ZUR", "spar": "SPAR", "elida": "Elida", "angro": "Angro Marketing", "futura": "Futura",
          "ruza": "Crvena Ruža"}
@@ -61,7 +62,7 @@ class GroceryError(Exception):
     pass
 
 
-class EmptyList(Exception):
+class TooMany(GroceryError):
     pass
 
 
@@ -71,6 +72,8 @@ CYRILLIC = dict(zip("абвгдежзијклмнопрстуфхц", "abvgdezzi
     "ѓ": "g", "ѕ": "dz", "љ": "l", "њ": "n", "ќ": "k", "ч": "c", "џ": "dz", "ш": "s"}
 LATIN = {"š": "s", "č": "c", "ć": "c", "ž": "z", "đ": "g", "ḱ": "k", "ǵ": "g", "w": "v", "x": "ks", "q": "k", "ё": "e"}
 LETTERS = str.maketrans(CYRILLIC | LATIN)
+# Brands that are written by sound in Cyrillic
+BRANDS = {"coca": "koka", "cola": "kola", "nescafe": "neskafe", "jacobs": "jakobs", "heineken": "hajneken", "colgate": "kolgejt"}
 SPAR_LETTERS = str.maketrans({"[": "Š", "]": "Ḱ", "^": "Č", "@": "Ž", "\\": "Ǵ", "{": "š", "}": "ḱ", "~": "č", "`": "ž", "|": "ǵ"})
 OTHER_LETTERS = str.maketrans({"£": "Ч", "}": "Ќ", "`": "Ж"})  # what DIM and ZUR leave of the same old code
 SPAR_PAIRS = {"Q": "LJ", "W": "NJ", "X": "DZ", "Y": "DZ"}  # or the Latin letter, in a brand
@@ -96,16 +99,23 @@ def untagged(text: str) -> str:
 
 def letters(text: str) -> str:
     """Cyrillic and Latin spellings of one word become the same letters."""
-    text = re.sub(r"(?<=\d)\s*[xх×]\s*(?=\d)", "*", text.lower())
+    text = re.sub(r"(?<=\d)\s*[xх×h]\s*(?=\d)", "*", text.lower())
     return re.sub(r"(?<=\d),(?=\d)", ".", re.sub("[‐-―−]", "-", text)).translate(LETTERS)
 
 
-def words(text: str) -> list[str]:
+@functools.cache  # every item of a list is compared with every product, and the lists are long
+def words(text: str) -> tuple[str, ...]:
     text = re.sub(r"(?<=\d)(?=[a-z])|(?<=[a-z])(?=\d)", " ", letters(text))
     for pair, one in (("dzh", "dz"), ("sh", "s"), ("ch", "c"), ("zh", "z"), ("lj", "l"), ("nj", "n"), ("kj", "k"), ("gj", "g")):
         text = text.replace(pair, one)
     text = re.sub(r"([a-z])\1", r"\1", text)
-    return [w for w in re.findall(r"[a-z]+\.?|\d+(?:\.\d+)?%?", text) if w.strip(".")]
+    return tuple(BRANDS.get(w, w) for w in re.findall(r"[a-z]+\.?|\d+(?:\.\d+)?%?", text) if w.strip("."))
+
+
+def by_weight(name: str, size: tuple | None) -> bool:
+    """Cheese, meat and vegetables whose price is for a kilogram of any amount: no size in the name, only "кг" or nothing."""
+    text = RANGE.sub(" ", letters(name))
+    return bool(size) and tuple(size) == ("g", 1000) and (not SIZE.search(text) or "refus" in text)
 
 
 def egg_class(text: str) -> bool:
@@ -118,7 +128,8 @@ def size_of(text: str) -> tuple[str, float] | None:
     text = HALF.sub(lambda m: f"{int(m[1]) / int(m[2]):.3f} ", text)
     if not egg_class(text) and (m := SIZE.search(text)):
         unit, factor = UNITS[m[3]]
-        amount = float(m[2]) * factor * int(m[1] or 1)
+        one = float(m[2]) * (1000 if factor == 1 and re.fullmatch(r"\d\.\d{3}", m[2]) else factor)  # 1.250 ml
+        amount = one * int(m[1] or 1)
         if m[4] and UNITS[m[5]][0] == unit:
             amount += float(m[4]) * UNITS[m[5]][1]
         return (unit, amount) if amount else None
@@ -197,11 +208,13 @@ def cache_dir() -> Path:
     return base / "mk-grocery"
 
 
-def cached(name: str, fresh: bool, make):
+def cached(name: str, fresh: bool, make, hours=lambda value: KEEP_HOURS):
     path = cache_dir() / f"{re.sub(r'[^a-z0-9-]', '_', name)[:50]}-{hashlib.sha256(name.encode()).hexdigest()[:10]}.json"
     try:
-        if not fresh and 0 <= time.time() - path.stat().st_mtime < KEEP_HOURS * 3600:
-            return json.loads(path.read_text(encoding="utf-8"))
+        if not fresh and 0 <= (old := time.time() - path.stat().st_mtime) < KEEP_HOURS * 3600:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            if old < hours(value) * 3600:
+                return value
     except (OSError, ValueError):
         pass  # not saved yet, or damaged: read it again
     value = make()
@@ -455,7 +468,7 @@ def spar_search(store: str, word: str) -> list[dict | None]:
         if number_ >= answer["meta"]["last_page"]:
             return items
         number_ += 1
-    raise GroceryError(f"too many products for \"{word}\": use a more specific word")
+    raise TooMany(f"too many products for \"{word}\": use a more specific word")
 
 
 STORES = {"vero": vero_stores, "ramstore": ramstore_stores, "kam": kam_stores, "spar": spar_stores,
@@ -540,23 +553,33 @@ def load(chain: str, queries: list["Query"], args) -> dict:
     try:
         if chain == "spar":
             store, items = stores[0], {}
-            for word in dict.fromkeys(q.longest for q in queries):
-                found = cached(f"spar-{store['id']}-{word}", args.fresh, lambda w=word: [i for i in spar_search(store["id"], w) if i])
-                items |= {item["id"]: item for item in found}
+            for query in queries:
+                for word in query.clearest:
+                    try:
+                        found = cached(f"spar-{store['id']}-{word}", args.fresh, lambda w=word: [i for i in spar_search(store["id"], w) if i])
+                    except TooMany:
+                        if word == query.clearest[-1]:
+                            raise
+                        continue
+                    items |= {item["id"]: item for item in found}
+                    break
             return {"chain": chain, "store": store, "updated": store.get("updated", ""), "products": list(items.values())}
 
         def whole(store: dict) -> dict:
             result = LISTS[chain](store["id"])
-            result["products"] = [item for item in result["products"] if item]
-            if len(result["products"]) < MIN_PRODUCTS:
-                raise EmptyList
-            return result
+            return result | {"products": [item for item in result["products"] if item]}
+
+        def hours(result: dict) -> int:
+            return KEEP_HOURS if len(result["products"]) >= FULL_LIST else 1  # the shop may still repair it today
+        best = None
         for store in stores:
-            try:
-                result = cached(f"list-{chain}-{store['id']}", args.fresh, lambda s=store: whole(s))
-            except EmptyList:
-                continue
-            return {"chain": chain, "store": store} | ({"empty": stores[0]} if store is not stores[0] else {}) | result
+            result = cached(f"list-{chain}-{store['id']}", args.fresh, lambda s=store: whole(s), hours)
+            if not best or len(result["products"]) > len(best["products"]):
+                best = {"chain": chain, "store": store} | ({"empty": stores[0]} if store is not stores[0] else {}) | result
+            if len(result["products"]) >= FULL_LIST:
+                return best
+        if best and best["products"]:
+            return best | {"short": len(best["products"])}
         raise GroceryError(f"no prices for {', '.join(s['name'] for s in stores)}: " + (
             "the store's list is empty" if any(w.startswith(f"{chain}:") for w in args.store) else "the page has probably changed"))
     except (KeyError, TypeError, ValueError, IndexError, AttributeError) as error:
@@ -587,7 +610,9 @@ class Query:
         if not self.words or not self.count:
             raise GroceryError(f"\"{self.text}\" names no product")
         named = [w for w in re.findall(r"[^\W\d_]+", rest) if len(w) > 1 and words(w) and words(w)[0] in self.words]
-        self.longest = stem(max(named or [self.words[0]], key=len))
+        self.dish = any(stem(w) in DISHES for w in self.words)
+        # for SPAR's search: first the word with the most letters that its old code tells for certain
+        self.clearest = [stem(w) for w in sorted(dict.fromkeys(named or [self.words[0]]), key=lambda w: (-len(spar_word(stem(w)).replace("_", "")), -len(w)))]
 
     def fits_size(self, item: dict) -> bool:
         if not self.size:
@@ -604,19 +629,32 @@ def stem(word: str) -> str:
     return re.sub(r"(?:[аеиоуaeiou]|[иi][тt][еe]|[тt][оаoa])$", "", word) if len(word) > 4 else word
 
 
-def has(word: str, have: list[str]) -> bool:
+# The same word with another ending, or with the brand stuck to it. Not доматен for домат.
+ENDING = re.compile(r"(?:[aeiou]|ta|to|te|ti|ot|ite|ovi|.{5,})?")
+# A cake with butter is not butter, and a pastry with cheese is not cheese
+DISHES = {stem(w) for w in ("kolaci biskvit piroski kroketi kreker pogacici pogaci burek kroasan sendvic pica margarin cips flips snek sladoled napolitanka "
+                            "napolitanki vafla vafli torta keks sampon sapun").split()}
+
+
+def has(word: str, have: tuple[str, ...], related: bool = False) -> bool:
+    """Whether the name has the word; with `related`, also words made from it, such as чоколадно from чоколадо."""
     if word[0].isdigit():
         return word in have or word.rstrip("%") + "%" in have
     if len(word) <= 3:
         return word in have
-    return any(h.startswith(stem(word)) for h in have)
+    root = stem(word)
+    return any(h.startswith(root) and (related or ENDING.fullmatch(h[len(root):].rstrip("."))) for h in have)
+
+
+def is_dish(query: Query, item: dict) -> bool:
+    return not query.dish and any(stem(w) in DISHES for w in words(item["name"]))
 
 
 def match(query: Query, item: dict) -> int:
     """2: every word is in the name. 1: some only in the description, or shortened in the name. 0: no."""
-    have = words(item["name"]) + (words(item["also"]) if "also" in item else [])
+    have = words(item["name"]) + (words(item["also"]) if "also" in item else ())
     more = words(item["about"])
-    if any(has(w, have) for w in query.without) or any(has(w, more) for w in query.without):
+    if any(has(w, have + more, related=True) for w in query.without):
         return 0
     if all(has(w, have) for w in query.words):
         # "салама со кашкавал" is not кашкавал, unless the user wrote it that way
@@ -624,17 +662,29 @@ def match(query: Query, item: dict) -> int:
         first = min((n for n, h in enumerate(have) if any(has(w, [h]) for w in query.words)), default=0)
         return 1 if before and first > before[0] > 0 and not WITH & set(query.words) else 2
     short = [h.rstrip(".") for h in have if h.endswith(".") and len(h) > 3]
-    return int(all(has(w, have + more) or any(w.startswith(s) for s in short) for w in query.words))
+    return int(all(has(w, have + more, related=True) or any(w.startswith(s) for s in short) for w in query.words))
 
 
 def per_unit(item: dict) -> float:
     return item["price"] / item["size"][1] * (1 if item["size"][0] == "pcs" else 1000) if item["size"] else float("inf")
 
 
+def weighed(query: Query, item: dict) -> dict:
+    """What the wanted amount costs of a product that is sold by weight."""
+    if not query.size or query.size[0] != "g" or not by_weight(item["name"], item["size"]) or not 50 <= query.size[1] <= 20000:
+        return item
+    part = query.size[1] / 1000
+    new = {key: round(item[key] * part, 2) for key in ("price", "regular", "card_price") if key in item}
+    if "ended" in item:
+        new["ended"] = [round(item["ended"][0] * part, 2), item["ended"][1]]
+    return item | new | {"size": list(query.size), "weighed": True}
+
+
 def find(query: Query, items: list[dict], by: str = "") -> list[dict]:
     found = []
     for item in {(i["name"], i["price"], tuple(i["size"] or ())): i for i in map(today, items)}.values():
         if level := match(query, item):
+            item = weighed(query, item) | ({"dish": True} if is_dish(query, item) else {})
             fits = query.fits_size(item)
             found.append(item | {"match": "ok" if level == 2 and fits else "size" if level == 2 else "words", "fits": fits})
     chosen = by or ("price" if query.size and not query.about else "unit")
@@ -646,7 +696,7 @@ def find(query: Query, items: list[dict], by: str = "") -> list[dict]:
             return 1, max(item["size"][1] / query.size[1], query.size[1] / item["size"][1]) if same else float("inf"), *cost
         # Without a size, a product that starts with the word is likelier to be it: банана, not a juice with banana
         later = not query.size and not by and not has(query.words[0], words(item["name"])[:1])
-        return 0 if item["match"] == "ok" else 2, later, *cost
+        return 0 if item["match"] == "ok" else 2, "dish" in item and not by, later, *cost
     return sorted(found, key=key)
 
 
@@ -662,6 +712,10 @@ def line(item: dict) -> str:
         notes.append(f"promotion, normally {money(item['regular'])}" + (f", until {item['until']}" if item["until"] else ""))
     if item.get("ended"):
         notes.append(f"the promotion to {money(item['ended'][0])} ended on {item['ended'][1]}")
+    if item.get("weighed"):
+        notes.append("sold by weight")
+    if item.get("dish"):
+        notes.append("CHECK: probably another kind of product")
     if item.get("card_price"):
         notes.append(f"{money(item['card_price'])} with the shop's card or points" + (f", until {item['until']}" if item["until"] else ""))
     unit = ""
@@ -706,7 +760,9 @@ def footer(sources: list[dict], failed: dict[str, str]) -> None:
         warn = "  OLD: say so" if old is not None and old > STALE_DAYS else ""
         print(f"- {place(source)}: list of {source['updated'][:19] or 'unknown date'}{warn}, {SITES[source['chain']]}")
         if "empty" in source:
-            print(f"  {source['empty']['name']} publishes no prices, so this is another store: most prices are the same, the range is not")
+            print(f"  {source['empty']['name']} publishes no full list, so this is another store: most prices are the same, the range is not")
+        if "short" in source:
+            print(f"  only {source['short']} products, so most of what it sells is missing: do not judge the shop by this")
     if failed:
         print("Not compared")
         for chain, why in failed.items():
@@ -738,7 +794,7 @@ def command_search(args) -> int:
 
 
 def read_items(args) -> list[Query]:
-    lines = list(args.items)
+    lines = [part for item in args.items for part in re.split(r"[,;]\s+", item) if part.strip()]
     if args.file:
         try:
             text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8-sig")

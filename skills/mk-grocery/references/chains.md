@@ -20,7 +20,8 @@ load the sites again. SPAR is searched word by word, because its list is too lon
 
 The same product cost the same in two or more stores of a chain in at least 99% of cases, except
 in ZUR (95%), Angro Marketing (96%), Futura (96%) and Crvena Ruža (89%). The range differs much more, so the script compares one store per chain. Some
-stores, such as Ramstore in Štip and Strumica, publish an empty list: then another store of the
+stores, such as Ramstore in Štip and Strumica, publish an empty list, and on 2027-01-01 14 of Vero's 17 stores listed
+only what was on promotion. So a list under 1000 products is not trusted: another store of the
 chain is read, and the output says so.
 
 ## Left out
