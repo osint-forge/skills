@@ -27,6 +27,7 @@ if STORES not in sys.path:
 import ananas as ana  # noqa: E402
 import anhoch as anh  # noqa: E402
 import ddstore as dds  # noqa: E402
+import hivetec as hiv  # noqa: E402
 import neksio as nks  # noqa: E402
 import neptun as nep  # noqa: E402
 import setec as sec  # noqa: E402
@@ -373,6 +374,26 @@ rec = tm.listing_record(li)
 got = (rec["price_mkd"], rec["regular_price_mkd"], rec.get("smart_price_mkd"))
 check("tehnomarket: a listing card with an ONLINE price keeps the SMART price beside it",
       got == (23244, 41999, 24994), got)
+
+# Hivetec: Cloudflare's "520 web server is returning an unknown error" passes in seconds
+hv = hiv.Hivetec(pace=0)
+
+
+def answer(status, body):
+    r = hiv.requests.Response()
+    r.status_code, r._content, r.url = status, body, "https://hivetec.mk/"
+    r.headers["content-type"] = "application/json"
+    return r
+
+
+answers = [answer(520, b'{"title": "Error 520"}'), answer(200, b"[1]")]
+hv.s.get = lambda *_, **__: answers.pop(0)
+real_sleep, hiv.time.sleep = hiv.time.sleep, lambda seconds: None
+try:
+    data = hv._get("products")[0]
+finally:
+    hiv.time.sleep = real_sleep
+check("hivetec: a 520 is tried again", data == [1] and not answers, data)
 
 print(f"\n{fails} failure(s)")
 raise SystemExit(1 if fails else 0)

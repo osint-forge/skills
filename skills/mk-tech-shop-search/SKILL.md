@@ -138,9 +138,11 @@ word of a query that found them (what `--strict` keeps). A low count can
 mean loose matching, but also another language or titles that are only a
 model code, so read a few titles before saying a shop carries the product.
 `mostly accessories` means most of a shop's hits are cases, glass,
-batteries or mounts. Sorted by price, accessories come after the products unless the query
-asks for one; the footer says how many. The rest can still hold loose matches, such as
-other products that share a word.
+batteries or mounts. Sorted by price, hits with every query word come first, then the loose
+ones, then accessories unless the query asks for one; each group starts again from its
+cheapest, and the footer counts the last two. The loose ones are mostly other products that
+share a word, but can hold the right one under a translated name, so look there too before
+you name the cheapest.
 
 Search is for recall. Membership comes from step 3.
 

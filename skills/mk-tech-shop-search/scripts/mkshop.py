@@ -2710,11 +2710,14 @@ def cmd_search(ctx, a):
         if hidden:
             dropped["mirror listing (--hide-mirrors)"] = hidden
     kept = sort_records(kept, a.sort)
-    last = 0
-    if a.sort == "price":  # the cheapest hits for a phone are its cases: products first
-        kept.sort(key=lambda r: id(r) in accessories)
+    last = loose_last = 0
+    if a.sort == "price":
+        # The cheapest hits for a phone are its cases and things that share one word with the query: products first
+        loose = {id(r) for r in kept if id(r) not in accessories and not _passes_strict(r, queries)}
+        kept.sort(key=lambda r: (id(r) in accessories, id(r) in loose))
         last = sum(id(r) in accessories for r in kept)
-    env = {"command": "search", "accessories_last": last, "generated_at": now_iso(), "query": queries[0] if len(queries) == 1 else queries,
+        loose_last = len(loose) if len(loose) + last < len(kept) else 0
+    env = {"command": "search", "accessories_last": last, "loose_last": loose_last, "generated_at": now_iso(), "query": queries[0] if len(queries) == 1 else queries,
            "queries": queries, "filters": _filters_dict(a), "member_prices": MEMBER_PRICES, "dropped": dropped,
            "total_before_filters": total, "count": len(kept), "stores": statuses,
            "results": kept}
@@ -2743,8 +2746,9 @@ def _emit_listing(env, a, kept, statuses, noun):
             print_records(kept, sys.stdout, a.show, a.title_width)
         if wrote:
             print(f"wrote {len(kept)} {noun} to {', '.join(wrote)}")
-        last = env.get("accessories_last")
-        print(footer_line(statuses, len(kept), noun) + (f"; accessories listed last: {last}" if last else "")
+        last, loose = env.get("accessories_last"), env.get("loose_last")
+        print(footer_line(statuses, len(kept), noun) + (f"; listed after them, without every query word: {loose}" if loose else "")
+              + (f"; accessories listed last: {last}" if last else "")
               + _dropped_note(env.get("dropped")))
     sys.stdout.flush()
     with _print_lock:
@@ -5284,7 +5288,7 @@ def build_parser():
                         help="drop records whose effective price is above N MKD (and unpriced ones)")
         sp.add_argument("--sort", choices=["price", "store", "title"], default="price",
                         help="sort order (default price: effective price, ascending; unpriced last; "
-                             "search puts accessories you did not ask for after the products)")
+                             "search puts hits without every query word after the others, and accessories you did not ask for last)")
         sp.add_argument("--json", nargs="?", const="-", metavar="PATH", help=json_help)
         sp.add_argument("--csv", metavar="PATH", help="also write the kept records as CSV ('-' = stdout)")
         sp.add_argument("--show", type=int, default=DEFAULT_SHOW,

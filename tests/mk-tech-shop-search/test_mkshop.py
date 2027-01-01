@@ -143,6 +143,16 @@ rc, d, err, dt = js(["search", "galaxy a56", "--q", "футрола galaxy a56",
 ids = [r["id"] for r in d["results"]]
 check("an accessory the query asked for keeps its place by price",
       d["accessories_last"] == 1 and len(ids) > 2 and ids[0] == "acc0" and ids[-1] == "acc1", ids)
+# the shop finds this one by its code, which is not in the listing
+alt.append(phone | {"id": "loose", "sku": "loose", "title": "Samsung Buds", "price_mkd": 100, "ean": None, "mpn": "Galaxy A56"})
+with open(os.path.join(ALT, "data", "setec.json"), "w", encoding="utf-8") as f:
+    json.dump(alt, f)
+rc, d, err, dt = js(["search", "galaxy a56", *A56_ALT])
+ids = [r["id"] for r in d["results"]]
+check("a hit without every query word comes after the products and before the accessories",
+      d["loose_last"] == 1 and len(ids) > 3 and ids[-3:] == ["loose", "acc1", "acc0"], ids)
+rc, out, err, dt = run(["search", "galaxy a56", *A56_ALT])
+check("the footer counts it", "without every query word: 1" in out, out[-300:])
 rc, d, err, dt = js(["search", "galaxy a56", "--sort", "title", *A56_ALT])
 check("another sort order is left alone", d["accessories_last"] == 0 and d["results"][0]["id"] == "acc0",
       [r["title"] for r in d["results"]])
