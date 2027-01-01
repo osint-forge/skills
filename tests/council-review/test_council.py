@@ -522,6 +522,11 @@ with tempfile.TemporaryDirectory() as tmp:
     check("quota: other errors are not quota errors",
           not any(council.quota_error(e, now) for e in ("error: model not found", "RESOURCE_EXHAUSTED: server overloaded")))
 
+    refused = "The 'x' model is not supported when using Codex with a ChatGPT account."
+    check("an error in the JSON output is found", council.reported_error([{"type": "turn.started"}, {"type": "error", "message": "first"}, {"type": "turn.failed", "error": {"message": refused}}]) == refused
+          and council.reported_error([{"type": "error", "message": refused}]) == refused)
+    check("no error in the JSON output", council.reported_error([{"type": "turn.completed"}, {"type": "error", "message": 5}, {"type": "turn.failed"}]) == "")
+
     def quota_round(resets: datetime) -> tuple[list[str] | None, str]:
         limited = answer("a", None, status="error", verdict=None) | {"quota_resets_at": resets.isoformat()}
         (fake_out / "round-1" / "results.json").write_text(json.dumps({"round": 1, "head": "h", "results": [
@@ -679,6 +684,12 @@ with tempfile.TemporaryDirectory() as tmp:
         encoding="utf-8",
     )
     flaky_state = root / "flaky-ran"
+    (fakes / "refused.py").write_text(
+        "import json, sys\n"
+        "print(json.dumps({'type': 'turn.failed', 'error': {'message': sys.argv[1]}}))\n"
+        "sys.exit(sys.argv[2])\n",
+        encoding="utf-8",
+    )
     (fakes / "flaky.py").write_text(
         "import json, sys\n"
         "from pathlib import Path\n"
@@ -755,6 +766,33 @@ command = {py}
 model = "m"
 default = false
 args = ["-c", "import sys; sys.exit('Individual quota reached. Resets in 2h5m.')"]
+
+[members.refused]
+label = "Refused"
+provider = "k"
+command = {py}
+model = "m"
+default = false
+stdout = "jsonl"
+args = [{json.dumps(str(fakes / "refused.py"))}, "model x is not supported", "only a warning"]
+
+[members.limitedjson]
+label = "Limited JSON"
+provider = "k"
+command = {py}
+model = "m"
+default = false
+stdout = "jsonl"
+args = [{json.dumps(str(fakes / "refused.py"))}, "{'long ' * 60}\\u001b[31mquota\\u001b[0m reached. Resets in 2h5m.", "only a warning"]
+
+[members.limitedboth]
+label = "Limited both"
+provider = "k"
+command = {py}
+model = "m"
+default = false
+stdout = "jsonl"
+args = [{json.dumps(str(fakes / "refused.py"))}, "Individual quota reached.", "Individual quota reached. Resets in 2h5m."]
 
 [members.approver]
 label = "Approver"
@@ -883,6 +921,12 @@ effort = "low"
     run_main("cleanup", "--out", str(rerun_out), "--all")
 
     # A member out of quota is reported as such and not retried before the reset.
+    run_main("run", "--out", str(out), "--config", str(config), "--members", "refused,limitedjson,limitedboth", "--round", "51")
+    errors = {r["key"]: r for r in json.loads((out / "round-51" / "results.json").read_text(encoding="utf-8"))["results"]}
+    check("the error in the JSON output is shown, not the last stderr line", errors["refused"]["error"] == "exit 1: model x is not supported; see refused.stdout" and "stderr_tail" not in errors["refused"], errors["refused"])
+    check("a quota message is read from a long JSON error, or from stderr when only that has the time",
+          all(errors[k].get("quota_resets_at") for k in ("limitedjson", "limitedboth")), errors)
+    council.shutil.rmtree(out / "round-51")
     code, stdout, _ = run_main("run", "--out", str(out), "--config", str(config), "--members", "limited", "--round", "50")
     limited = json.loads((out / "round-50" / "results.json").read_text(encoding="utf-8"))["results"][0]
     check("quota error is reported with its reset", code == 2 and "quota reached, resets in 2h5m" in stdout
