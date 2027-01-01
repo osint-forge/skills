@@ -25,6 +25,7 @@ import io
 import json
 import os
 import re
+import statistics
 import sys
 import tempfile
 import time
@@ -684,6 +685,14 @@ DISHES = {stem(w) for w in ("kolaci biskvit piroski kroketi kreker pogacici poga
                             "napolitanki vafla vafli torti keks sampon sapun").split()} | {"torta"}
 
 
+# What else is sold under the name of a food: peanut butter, cocoa mixes, body milk, vegetable "cheese".
+# The words after "|" count only before the food: a muesli bar with chocolate, but not chocolate with muesli.
+LOOKALIKES = {"puter": "kikirik orev orevi badem lesni indisk rastit telo leb tost baget pukank", "kaskaval": "rastit posen posno vegan", "siren": "rastit posen posno vegan tofu namaz krem",
+              "cokolad": "puding kapucin toplo topla gotve cokoladiran preliv sejk | protein musli ovesn granol kukis kafe bar", "pavlak": "rastit piperk",
+              "mlek": "telo kosa lice kafe prav rastit soja soino sojno sojino badem oriz orizo kokos oves ovesn ovese sejk musli kupka"}
+EMPTY = {"sise", "gajba", "ambalaza"}  # a bottle or crate without the drink, when the name starts with it
+
+
 def has(word: str, have: tuple[str, ...], related: bool = False) -> bool:
     """Whether the name has the word; with `related`, also words made from it, such as чоколадно from чоколадо."""
     if word[0].isdigit():
@@ -696,8 +705,21 @@ def has(word: str, have: tuple[str, ...], related: bool = False) -> bool:
 
 
 def is_dish(query: Query, item: dict) -> bool:
-    """Not "моцарела за пица", which is for one."""
+    """Another kind of product with the wanted word in its name. Not "моцарела за пица", which is for one."""
     have = words(item["name"])
+
+    def one_of(roots: str, those) -> bool:
+        return any(w.startswith(r) if len(r) > 4 else w.rstrip(".") == r for r in roots.split() for w in those)
+    if have and have[0] in EMPTY and not EMPTY & set(query.words):
+        return True
+    asked = query.words[:next((n for n, w in enumerate(query.words) if n and w in WITH), None)]  # not the milk in "чоколадо со млеко"
+    for food, roots in LOOKALIKES.items():
+        if query.dish or not any(w.startswith(food) and w[len(food):] in ENDINGS for w in asked) or one_of(roots, query.words):
+            continue
+        anywhere, _, before = roots.partition("|")
+        start = next((n for n, w in enumerate(have) if w.startswith(food)), 0)
+        if one_of(anywhere, have) or one_of(before, have[:start]):
+            return True
     return not query.dish and any({w, stem(w)} & DISHES for w in have[:have.index("za") if "za" in have else None])
 
 
@@ -769,6 +791,8 @@ def line(item: dict) -> str:
         notes.append("sold by weight")
     if item.get("dish"):
         notes.append("CHECK: probably another kind of product")
+    if item.get("far_cheaper"):
+        notes.append("less than half of what other shops charge: is it the right product?")
     if item.get("card_price"):
         notes.append(f"{money(item['card_price'])} with the shop's card or points" + (f", until {item['until']}" if item["until"] else ""))
     unit = ""
@@ -869,6 +893,17 @@ def read_items(args) -> list[Query]:
     return [Query(row) for row in lines]
 
 
+def mark_cheap(found: dict[str, list[list[dict]]], n: int) -> None:
+    """A product at less than half the usual price of the other shops is often not the wanted one."""
+    picks = {chain: rows[n][0] for chain, rows in found.items() if rows[n] and rows[n][0]["size"]}
+    for chain, item in picks.items():
+        others = [per_unit(other) for c, other in picks.items() if c != chain]
+        if len(others) >= 3 and per_unit(item) < (limit := statistics.median(others) / 2):
+            rest = found[chain][n][1:]
+            rest.sort(key=lambda other: per_unit(other) < limit)  # the next one should not be of the same kind
+            found[chain][n] = [item | {"far_cheaper": True}, *rest]
+
+
 def command_basket(args) -> int:
     queries = read_items(args)
     if missing := [q.text for q in queries if not q.size]:
@@ -882,6 +917,8 @@ def command_basket(args) -> int:
         return 1
     every = {s["chain"]: [find(q, s["products"]) for q in queries] for s in sources}
     found = {chain: [[i for i in items if i["match"] == "ok"] for items in rows] for chain, rows in every.items()}
+    for n in range(len(queries)):
+        mark_cheap(found, n)
     cost = {chain: [q.count * items[0]["price"] if items else None for q, items in zip(queries, rows)] for chain, rows in found.items()}
     covered = lambda *chains: sum(any(cost[c][n] is not None for c in chains) for n in range(len(queries)))
     total = lambda *chains: sum(min(prices) for n in range(len(queries)) if (prices := [cost[c][n] for c in chains if cost[c][n] is not None]))
@@ -917,6 +954,8 @@ def command_basket(args) -> int:
         for source in ranked:
             if items := found[source["chain"]][n]:
                 print(f"- {NAMES[source['chain']]}: {line(items[0])}")
+                if "far_cheaper" in items[0] and len(items) > 1:
+                    print(f"  next: {line(items[1])}")
             elif near_ := every[source["chain"]][n]:
                 print(f"- {NAMES[source['chain']]}: not found; closest: {line(near_[0])}")
     footer(ranked, failed)

@@ -175,6 +175,34 @@ def test_quality():
     g.spar_search = search
 
 
+def test_lookalikes():
+    def best(text, *names):
+        return [i["name"] for i in g.find(g.Query(text), [g.product(name, 50 + n) for n, name in enumerate(names)]) if i["match"] == "ok"]
+    for text, wrong, right in (
+            ("путер 250г", "ПУТЕР? ОД КИКИРИКИ НУТИНИ 250ГР.", "ПУТЕР БИМИЛК 250Г"), ("пиво 0.5л", "ШИШЕ ПИВО 0.33/0.5 Л", "ПИВО СКОПСКО 0.5Л ШИШЕ"),
+            ("чоколадо 100г", "ТОПЛО ЧОКОЛАДО 100гр ЧОКОМИЛ", "ЧОКОЛАДО БАРОН СО МЛЕКО 100Г"), ("чоколадо 100г", "PUDING ČOKOLADO 100GR", "ČOKOLADO MILKA 100GR"),
+            ("чоколадо 100г", "СУВО ГРОЗЈЕ ЧОКОЛАДИРАНО 100ГР", "ЧОКОЛАДО 100Г"), ("чоколадо 100г", "ČOKOLADO ZA GOTVEWE 100GR", "ЧОКОЛАДО 100Г"),
+            ("кашкавал 400г", "ВИОФАСТ КАШКАВАЛ 100% ПОСЕН 400Г", "КАШКАВАЛ 400Г"), ("кашкавал 400г", "ИРКО РАСТИТЕЛЕН КАШКАВАЛ 400Г", "КАШКАВАЛ КРАВЈИ 400Г"), ("млеко 400мл", "НИВЕА МЛЕКО ЗА ТЕЛО 400МЛ", "МЛЕКО 400МЛ"),
+            ("чоколадо 50г", "ПРОТЕИН БАР ЧОКОЛАДО 50ГР", "РОШЕН ЧОКОЛАДО БАР ДАРК 50ГР"), ("чоколадо 100г", "МУСЛИ ЧОКОЛАДО 100Г", "ЧОКОЛАДО МЕРСИ КАФЕ КРЕМ 100ГР"),
+            ("млеко 1л", "МЛЕКО ПЛАНТИНО ОД СОЈА, КЛАСИК 1Л", "МЛЕКО 1Л"), ("млеко 1л", "РС МЛЕКО ОД ОРИЗ 1Л", "МЛЕКО 1Л"), ("млеко 1л", "МЛЕКО ОД БАДЕМ 1Л", "МЛЕКО 1Л"), ("млеко 1л", "МЛЕКО ОД ОВЕС 1Л", "МЛЕКО 1Л"),
+            ("сирење 200г", "ВИОФАСТ ПОСНО БЕЛО СИРЕЊЕ 200ГР", "БЕЛО СИРЕЊЕ 200ГР"), ("путер 250г", "ПУТЕР ОД ЛЕШНИЦИ 250Г", "ПУТЕР 250Г"), ("туна 160г", "КРЕКЕР ТУНА 160Г", "ТУНА ВО РАСТИТЕЛНО МАСЛО 160ГР")):
+        check(f"{wrong} is not {text}", best(text, wrong, right) == [right], best(text, wrong, right))
+    check("unless it is asked for", best("путер од кикирики 250г", "ПУТЕР ОД КИКИРИКИ 250Г") and best("топло чоколадо 100г", "ТОПЛО ЧОКОЛАДО 100Г")
+          and best("бисквити чоколадо 155г", "ОВЕСНИ БИСКВИТИ СО ТЕМНО ЧОКОЛАДО 155ГР") and best("соја млеко 1л", "МЛЕКО ОД СОЈА 1Л")
+          and best("чоколадо со млеко 100г", "ЧОКОЛАДО СО МЛЕКО И БАДЕМИ 100Г") and best("млеко од овес 1л", "МЛЕКО ОД ОВЕС 1Л")
+          and best("путер од ореви 250г", "ПУТЕР ОД ОРЕВ 250Г") and best("чоколадно млеко 250мл", "ПРОТЕИНСКО ЧОКОЛАДНО МЛЕКО 250МЛ") and best("шише 0.5л", "ШИШЕ 0.5Л") and best("млеко за тело 400мл", "МЛЕКО ЗА ТЕЛО 400МЛ"))
+
+    def row(*prices):
+        return [[g.product(f"ПИВО {p} 0.5Л", p) for p in prices]]
+    found = {"vero": row(10, 12, 40), "kam": row(40), "spar": row(38), "dim": row(30)}
+    g.mark_cheap(found, 0)
+    check("a far lower price is marked, with a usual one next", [i["price"] for i in found["vero"][0]] == [10, 40, 12] and "less than half" in g.line(found["vero"][0][0]), found["vero"])
+    check("a good price is not", not any("far_cheaper" in found[c][0][0] for c in ("kam", "spar", "dim")))
+    few = {"vero": row(10), "kam": row(40), "spar": row(38)}
+    g.mark_cheap(few, 0)
+    check("two other shops are too few to tell", "far_cheaper" not in few["vero"][0][0])
+
+
 def test_short_lists():
     whole, sizes = g.LISTS["vero"], {"89": 5, "94": 250}
     g.LISTS["vero"] = lambda store: read.append(store) or {"updated": "", "products": [g.product(f"МЛЕКО {n} 1Л", 50 + n) for n in range(sizes[store])]}
@@ -406,6 +434,7 @@ if __name__ == "__main__":
         test_local()
         test_quality()
         test_short_lists()
+        test_lookalikes()
         test_basket()
         test_changed()
     print(f"\n{fails} failure(s)")

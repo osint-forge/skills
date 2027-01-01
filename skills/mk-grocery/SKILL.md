@@ -58,8 +58,10 @@ uv run <skill>/scripts/mkgrocery.py basket --near Карпош --file list.txt  
 ```
 
 **Then read "What was compared" line by line before you trust a total.** The cheapest match is
-often something else: a vegetable fat for cheese, a broken-rice pack for rice, a shampoo
-with milk. Lines marked CHECK are probably wrong. Exclude those words or make the item more specific, and run it again until every
+often something else: a broken-rice pack for rice, one yoghurt with fruit for plain. Lines marked
+CHECK are probably wrong and do not count in the total. One at less than half of what other shops
+charge does count, because it can be a real bargain: decide, and "next" under it shows another
+product of that shop. Exclude those words or make the item more specific, and run it again until every
 line is what the user would put in the cart. It takes a second, because the lists are saved.
 
 An item that a chain does not have makes its total look low. Compare totals only between
