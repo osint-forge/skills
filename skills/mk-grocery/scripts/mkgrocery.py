@@ -181,7 +181,7 @@ def cached(name: str, fresh: bool, make):
         if not fresh and 0 <= time.time() - path.stat().st_mtime < KEEP_HOURS * 3600:
             return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        pass
+        pass  # not saved yet, or damaged: read it again
     value = make()
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
