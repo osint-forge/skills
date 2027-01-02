@@ -1263,6 +1263,10 @@ declined, duplicate or out-of-scope.
 """
 
 
+# Seconds to wait before reading a PR again that changed while it was read.
+PR_RETRY_DELAYS = (3, 6)
+
+
 def cmd_prepare(args: argparse.Namespace) -> int:
     repo = Path(git_text(args.repo.resolve(), "rev-parse", "--show-toplevel"))
     if args.pr is not None and args.base:
@@ -1302,20 +1306,25 @@ def cmd_prepare(args: argparse.Namespace) -> int:
 
     if args.pr is not None:
         fields = "number,title,body,url,headRefOid,baseRefName,headRefName"
-        info = json.loads(gh(repo, "pr", "view", str(args.pr), "--json", fields))
-        head = info["headRefOid"]
-        try:
-            review_patch = gh(repo, "pr", "diff", str(args.pr))
-            names = gh(repo, "pr", "diff", str(args.pr), "--name-only").decode("utf-8", "replace")
-            files = [line.strip() for line in names.splitlines() if line.strip()]
-        except CouncilError as error:
-            # GitHub refuses diffs over its size limit; build the same diff locally instead.
-            say(f"gh pr diff failed ({str(error).splitlines()[0][:120]}); computing the diff with git")
-            review_patch, files = pr_diff_with_git(repo, args.remote, args.pr, info["baseRefName"], head)
-        # The patch comes from separate requests; make sure nobody pushed in between.
-        again = json.loads(gh(repo, "pr", "view", str(args.pr), "--json", "headRefOid"))["headRefOid"]
-        if again.lower() != head.lower():
-            raise CouncilError(f"PR #{args.pr} changed while preparing ({head[:12]} -> {again[:12]}); retry")
+        # The patch comes from separate requests, and GitHub can show the old commit for some
+        # seconds after a push. Start over until the PR is the same before and after.
+        for delay in (*PR_RETRY_DELAYS, None):
+            info = json.loads(gh(repo, "pr", "view", str(args.pr), "--json", fields))
+            head = info["headRefOid"]
+            try:
+                review_patch = gh(repo, "pr", "diff", str(args.pr))
+                names = gh(repo, "pr", "diff", str(args.pr), "--name-only").decode("utf-8", "replace")
+                files = [line.strip() for line in names.splitlines() if line.strip()]
+            except CouncilError as error:
+                # GitHub refuses diffs over its size limit; build the same diff locally instead.
+                say(f"gh pr diff failed ({str(error).splitlines()[0][:120]}); computing the diff with git")
+                review_patch, files = pr_diff_with_git(repo, args.remote, args.pr, info["baseRefName"], head)
+            again = json.loads(gh(repo, "pr", "view", str(args.pr), "--json", "headRefOid"))["headRefOid"]
+            if again.lower() == head.lower():
+                break
+            if delay is None:
+                raise CouncilError(f"PR #{args.pr} changed while preparing ({head[:12]} -> {again[:12]}); retry")
+            time.sleep(delay)
         session.update(
             mode="pr",
             pr=info["number"],
