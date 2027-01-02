@@ -1253,7 +1253,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
         return gh, calls
 
-    real_gh = council.gh
+    real_gh, real_delays = council.gh, council.PR_RETRY_DELAYS
     try:
         council.gh, calls = fake_gh(iter([pr_head, pr_head]))
         out = root / "pr-out"
@@ -1320,10 +1320,19 @@ with tempfile.TemporaryDirectory() as tmp:
         check("fallback file list", sorted(big_session["files"]) == ["app.py", "my file.py"], big_session["files"])
         run_main("cleanup", "--out", str(big), "--all")
 
-        council.gh, _ = fake_gh(iter(["0" * 40]))
+        council.PR_RETRY_DELAYS = (0, 0)
+        council.gh, calls = fake_gh(iter(["0" * 40, pr_head]))
+        late = root / "pr-late"
+        code, _, stderr = run_main("prepare", "--repo", str(repo), "--pr", "7", "--out", str(late))
+        check("prepare reads the PR again when GitHub lags behind a push",
+              code == 0 and sum(c[:2] == ("pr", "diff") and "--name-only" not in c for c in calls) == 2, (stderr, calls))
+        run_main("cleanup", "--out", str(late), "--all")
+
+        council.gh, calls = fake_gh(iter(["0" * 40] * 3))
         moved = root / "pr-moved"
         code, _, stderr = run_main("prepare", "--repo", str(repo), "--pr", "7", "--out", str(moved))
-        check("prepare refuses a PR that moved mid-prepare", code == 1 and "changed while preparing" in stderr, stderr)
+        check("prepare refuses a PR that keeps changing",
+              code == 1 and "changed while preparing" in stderr and sum(c[-1] == "headRefOid" for c in calls) == 3, stderr)
 
         council.gh, _ = fake_gh(iter([pr_head]))
         code, _, stderr = run_main("prepare", "--repo", str(repo), "--pr", "7", "--out", str(root / "ip"), "--in-place")
@@ -1331,7 +1340,7 @@ with tempfile.TemporaryDirectory() as tmp:
         code, _, stderr = run_main("prepare", "--repo", str(repo), "--pr", "7", "--base", "main")
         check("--pr and --base are exclusive", code == 1 and "either" in stderr, stderr)
     finally:
-        council.gh = real_gh
+        council.gh, council.PR_RETRY_DELAYS = real_gh, real_delays
     os.chdir(REPO)
 
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
